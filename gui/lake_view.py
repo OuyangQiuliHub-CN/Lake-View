@@ -157,28 +157,52 @@ def _current_theme_dark():
     return _CURRENT_DARK_MODE
 
 
-def _placeholder_pixmap(w, h, dark=None):
+def _placeholder_pixmap(w, h, dark=None, failed=False):
     """返回共享的占位位图（按尺寸 + 主题缓存一次）。
 
     945 张图片目录会创建 945 个侧栏项；若每项都各自 new 一个 QPixmap 并用
     QPainter 描边，主线程要多做近千次位图分配。这里改为按尺寸共享同一张
     只读位图（QPixmap 隐式共享、写入时复制），大幅降低内存与创建耗时。
     缓存 key 加入深浅主题标记，避免系统切到浅色主题后仍复用深灰占位图。
+
+    Args:
+        w: 位图宽。
+        h: 位图高。
+        dark: 深色主题为 True；None 表示按当前系统主题。
+        failed: True 表示「**确实拿不到**缩略图」（与「还在加载」区分），
+            画一个对角叉，避免整排白块看起来像加载中。
+
+    Returns:
+        QPixmap: 占位位图（共享，只读）。
     """
     if dark is None:
         dark = _current_theme_dark()
-    key = (w, h, bool(dark))
+    key = (w, h, bool(dark), bool(failed))
     pm = _PLACEHOLDER_CACHE.get(key)
     if pm is None:
         pm = QPixmap(w, h)
-        pm.fill(QColor("#2b2b2b" if dark else "#f5f5f5"))
-        try:
-            p = QPainter(pm)
-            p.setPen(QColor("#3a3a3a" if dark else "#d0d0d0"))
-            p.drawRect(0, 0, w - 1, h - 1)
-            p.end()
-        except Exception:
-            pass
+        if failed:
+            pm.fill(QColor("#3a3a3a" if dark else "#e4e4e4"))
+            try:
+                p = QPainter(pm)
+                pen = QPen(QColor("#6e6e6e" if dark else "#a8a8a8"))
+                pen.setWidth(2)
+                p.setPen(pen)
+                m = max(6, min(w, h) // 6)
+                p.drawLine(m, m, w - m, h - m)
+                p.drawLine(w - m, m, m, h - m)
+                p.end()
+            except Exception:
+                pass
+        else:
+            pm.fill(QColor("#2b2b2b" if dark else "#f5f5f5"))
+            try:
+                p = QPainter(pm)
+                p.setPen(QColor("#3a3a3a" if dark else "#d0d0d0"))
+                p.drawRect(0, 0, w - 1, h - 1)
+                p.end()
+            except Exception:
+                pass
         _PLACEHOLDER_CACHE[key] = pm
     return pm
 
@@ -191,7 +215,16 @@ def _decode_thumbnail(path, max_w=232, max_h=192):
     数 GB 内存并长时间阻塞主线程（表现为「左侧栏一片空白、连文件名都
     画不出来」）。QImageReader.setScaledSize 让解码器直接产出 232×192 的
     小图，耗时与内存都降低两个数量级，且跨线程传输 QImage 安全。
+
+    兜底链（任一环节失败自动降级，全部失败才返回 None）：
+        1. ``QImageReader`` + ``setScaledSize``（首选，缩放解码，最省内存）；
+        2. ``QImageReader`` 原尺寸读入后自己缩放（部分解码器不支持缩放输出）；
+        3. ``utils.image_decode.load_qimage``（Qt 原生 + Pillow/HEIF 兜底），
+           覆盖 HEIC/HEIF/AVIF 与缺 imageformats 插件的打包环境。
     """
+    if not path:
+        return None
+    # ① 首选：QImageReader 缩放解码
     try:
         reader = QImageReader(path)
         reader.setAutoTransform(True)   # 尊重照片 EXIF 方向
@@ -204,11 +237,36 @@ def _decode_thumbnail(path, max_w=232, max_h=192):
             tw, th = max_w, max_h
         reader.setScaledSize(QSize(tw, th))
         img = reader.read()
-        if img is None or img.isNull():
-            return None
-        return img
+        if img is not None and not img.isNull():
+            return img
     except Exception:
-        return None
+        pass
+    # ② 兜底：原尺寸读入后自行缩放
+    try:
+        reader = QImageReader(path)
+        reader.setAutoTransform(True)
+        img = reader.read()
+        if img is not None and not img.isNull():
+            if img.width() > max_w or img.height() > max_h:
+                img = img.scaled(max_w, max_h,
+                                 Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+            return img
+    except Exception:
+        pass
+    # ③ 兜底：统一解码入口（Qt 原生 + Pillow/HEIF）
+    try:
+        from utils import image_decode as _image_decode  # type: ignore
+        img = _image_decode.load_qimage(path)
+        if img is not None and not img.isNull():
+            if img.width() > max_w or img.height() > max_h:
+                img = img.scaled(max_w, max_h,
+                                 Qt.AspectRatioMode.KeepAspectRatio,
+                                 Qt.TransformationMode.SmoothTransformation)
+            return img
+    except Exception:
+        pass
+    return None
 
 
 def _diag_trace(tag):
@@ -2534,7 +2592,8 @@ class LakeViewViewer(QMainWindow):
             # 只为可视区建控件（避免 945 个 QWidget）
             self._ensure_image_thumb_widget(i)
             st = self._image_thumb_state.get(i)
-            if st not in ("pending", "loaded"):
+            # "failed" 是终态：不无限重试（否则坏文件会把线程池刷爆）
+            if st not in ("pending", "loaded", "failed"):
                 self._submit_image_thumb(i, gen)
 
     def _submit_image_thumb(self, index, gen):
@@ -2546,7 +2605,11 @@ class LakeViewViewer(QMainWindow):
         self._image_thumb_pool.start(task)
 
     def _on_image_thumb_ready(self, index, gen, img):
-        """缩略图解码完成：过期代际直接丢弃；否则写入对应占位控件。"""
+        """缩略图解码完成：过期代际直接丢弃；否则写入对应占位控件。
+
+        ``img`` 为 None 表示**确实解不出来**（损坏文件 / 缺解码器）：此时把
+        该项标成「失败」占位（带对角叉），而不是留一块看不出所以然的白色方块。
+        """
         if gen != self._image_thumb_gen:
             return
         pl = self.page_list
@@ -2558,6 +2621,10 @@ class LakeViewViewer(QMainWindow):
         widget = pl.itemWidget(item)
         if isinstance(widget, ImageThumbItem):
             try:
+                if img is None:
+                    widget.set_failed()
+                    self._image_thumb_state[index] = "failed"
+                    return
                 pm = QPixmap.fromImage(img)
                 widget.set_thumbnail(pm)
                 self._image_thumb_state[index] = "loaded"
@@ -4784,6 +4851,8 @@ class PageThumbItem(QWidget):
     def __init__(self, page_number, parent=None):
         super().__init__(parent)
         self._selected = False
+        # 已经拿到真实缩略图？（True 时主题刷新不得再画占位图覆盖它）
+        self._thumb_loaded = False
 
         self._thumb = QLabel()
         self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -4803,7 +4872,12 @@ class PageThumbItem(QWidget):
         _thumb_item_apply_theme(self, _current_theme_dark())
 
     def _draw_placeholder(self):
-        """未拿到缩略图时显示共享占位位图（不再逐项分配 QPixmap）。"""
+        """未拿到缩略图时显示共享占位位图（不再逐项分配 QPixmap）。
+
+        ⚠️ 已加载缩略图时不再覆盖（主题刷新会重新调用本方法）。
+        """
+        if getattr(self, "_thumb_loaded", False):
+            return
         self._thumb.setPixmap(_placeholder_pixmap(self.THUMB_W, self.THUMB_H))
 
     def set_thumbnail(self, pixmap):
@@ -4821,6 +4895,7 @@ class PageThumbItem(QWidget):
                 self.THUMB_W, self.THUMB_H,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation)
+            self._thumb_loaded = True
             self._thumb.setPixmap(scaled)
         except RuntimeError:
             # 控件已被 Qt 删除（clear() 后挂起的回调）——静默忽略
@@ -4868,6 +4943,8 @@ class ImageThumbItem(QWidget):
     def __init__(self, file_name, parent=None):
         super().__init__(parent)
         self._selected = False
+        # 已经拿到真实缩略图？（True 时主题刷新不得再画占位图覆盖它）
+        self._thumb_loaded = False
 
         self._thumb = QLabel()
         self._thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -4888,7 +4965,15 @@ class ImageThumbItem(QWidget):
         _thumb_item_apply_theme(self, _current_theme_dark())
 
     def _draw_placeholder(self):
-        """未拿到缩略图时显示共享占位位图（不再逐项分配 QPixmap）。"""
+        """未拿到缩略图时显示共享占位位图（不再逐项分配 QPixmap）。
+
+        ⚠️ **已加载缩略图时绝不再画占位图**：主题刷新（``_apply_side_panel_theme``
+        → ``_thumb_item_apply_theme``）会重新调用本方法，若无条件覆盖，就会把
+        已经解码好的缩略图抹成占位块 —— 表现为「侧栏整排白块」（真机复现：
+        云母材质生效后主题被重新应用一次，白块即刻出现）。
+        """
+        if getattr(self, "_thumb_loaded", False):
+            return
         self._thumb.setPixmap(_placeholder_pixmap(self.THUMB_W, self.THUMB_H))
 
     def set_thumbnail(self, pixmap):
@@ -4900,10 +4985,20 @@ class ImageThumbItem(QWidget):
                 self.THUMB_W, self.THUMB_H,
                 Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation)
+            self._thumb_loaded = True
             self._thumb.setPixmap(scaled)
         except RuntimeError:
             # 控件已被 Qt 删除（page_list.clear() 后挂起的回调）——静默忽略
             _diag_trace("ImageThumbItem.set_thumbnail")
+
+    def set_failed(self):
+        """标记为「确实拿不到缩略图」：显示带对角叉的占位，避免看起来像还在加载。"""
+        try:
+            self._thumb_loaded = False
+            self._thumb.setPixmap(_placeholder_pixmap(
+                self.THUMB_W, self.THUMB_H, failed=True))
+        except RuntimeError:
+            _diag_trace("ImageThumbItem.set_failed")
 
     def set_selected(self, selected):
         try:
@@ -4954,11 +5049,11 @@ class ImageThumbTask(QRunnable):
         # 全尺寸 QImage 跨线程回传后还要在 GUI 线程 QPixmap.fromImage（同步、
         # 数十 MB/张），会卡死界面；小图则几乎零成本。
         img = _decode_thumbnail(self.path)
-        if img is None:
-            return
         try:
             # 窗口关闭时 signals 可能已被 Qt 销毁；线程池里的过期任务不应抛
             # "wrapped C/C++ object ... has been deleted" 污染退出日志。
+            # 解码失败时回传 None：主进程据此把该项标成「失败」占位（带对角叉），
+            # 而不是永远停在一块看不出所以然的白色方块。
             self.signals.finished.emit(self.index, self.gen, img)
         except RuntimeError:
             pass

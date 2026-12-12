@@ -21,7 +21,7 @@ import os
 from gui._qt_compat import (
     QWidget, QVBoxLayout, QScrollArea, QLabel,
     QSizePolicy, Qt, pyqtSignal, QImage, QPixmap,
-    QSize, QMovie, QUrl,
+    QSize, QMovie, QUrl, QTimer,
 )
 
 # 统一图片解码（HEIF 回退 Pillow）。不可用时退回旧行为（QPixmap.load）。
@@ -401,7 +401,11 @@ class ImageRenderer(QWidget):
         #    （2026-12-12 真机崩溃报告：resizeEvent → _apply_zoom）。
         label = getattr(self, "_label", None)
         if label is None or is_deleted(label):
-            return
+            # 标签被连带销毁（典型原因：换 GL 视口时旧视口连同子控件一起被删）
+            # → 重建标签并重新贴图，**绝不静默留下黑屏**。
+            if not self._rebuild_image_label():
+                return
+            label = self._label
         if self._original.isNull():
             return
         iw = self._original.width()
@@ -447,8 +451,12 @@ class ImageRenderer(QWidget):
     def resizeEvent(self, event):
         """窗口/控件尺寸变化：适应窗口模式下自动重算。"""
         super().resizeEvent(event)
-        # 标签可能已随父控件析构（见 _apply_zoom 注释）→ 直接跳过
+        # 标签可能已随父控件析构（见 _apply_zoom 注释）→ 重建并重新贴图，
+        # 而不是静默跳过（跳过 = 视图区永远停在黑块）。
         if is_deleted(getattr(self, "_label", None)):
+            if is_deleted(self):
+                return
+            self._apply_zoom()
             return
         if self._fit_mode:
             self._apply_zoom()
@@ -760,6 +768,198 @@ class ImageRenderer(QWidget):
 
     # ── GPU 渲染（云母 / GPU 加速开关）─────────────────────────────────
 
+    def _rebuild_image_label(self):
+        """滚动控件被连带销毁后重建（QLabel + 重新挂回滚动区）。
+
+        背景：``QScrollArea.setViewport()`` 会删除旧视口，而滚动控件是旧视口的
+        子控件 → 旧视口被删时 QLabel 一起没了。此后所有绘制都无处落地，
+        视图区变成一整块黑。这里重建标签并让 :meth:`_apply_zoom` 重新贴图。
+
+        Returns:
+            bool: 是否重建成功。
+        """
+        scroll = getattr(self, "_scroll", None)
+        if scroll is None or is_deleted(scroll) or is_deleted(self):
+            return False
+        try:
+            label = QLabel(scroll)
+            label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self._label = label
+            scroll.setWidget(label)
+            # setWidget 会把 sizePolicy 复位成 Preferred，这里恢复成 Ignored
+            # （与构造时一致：图片按需自行 resize，不由 sizeHint 决定）
+            label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                QSizePolicy.Policy.Ignored)
+            return True
+        except Exception as exc:  # noqa: BLE001 - 重建失败也不能抛
+            print("[image] 重建图片标签失败: %r" % (exc,))
+            return False
+
+    def _swap_viewport(self, new_viewport):
+        """替换滚动区视口，并**保住滚动控件（QLabel）**。
+
+        为什么必须这么做
+        ----------------
+        ``QScrollArea.setViewport()`` 会 **删除旧视口**；而
+        ``QScrollArea.setWidget()`` 会把滚动控件 reparent 到视口之下 ——
+        于是「换视口」会连带把 QLabel 一起销毁，滚动区随即没有滚动控件，
+        视图区变成一整块黑（打包版 GPU 路径必现；回退到 CPU 视口同样会删）。
+
+        实测（真机探针 ``_qa_probe_scrollarea_viewport.py``）：
+            before: label deleted? = False
+            after : label deleted? = True
+            after : scroll.widget() = None
+
+        这里先把 QLabel 从旧视口摘下来，再换视口，最后挂回新视口。
+
+        Args:
+            new_viewport: 新的视口控件（普通 QWidget 或 QOpenGLWidget）。
+
+        Returns:
+            bool: 视口是否替换成功且滚动控件仍然存活。
+        """
+        scroll = getattr(self, "_scroll", None)
+        label = getattr(self, "_label", None)
+        if scroll is None or label is None:
+            return False
+        if is_deleted(scroll) or is_deleted(label):
+            return False
+        try:
+            policy = label.sizePolicy()
+            was_visible = label.isVisible()
+            # ① 先脱离旧视口：否则旧视口被 setViewport 删除时会把 QLabel 一起带走
+            label.hide()
+            label.setParent(None)
+        except RuntimeError:
+            return False
+        try:
+            scroll.setViewport(new_viewport)
+        except Exception as exc:  # noqa: BLE001
+            print("[image] 替换滚动视口失败: %r" % (exc,))
+            try:
+                label.setParent(scroll.viewport())
+                label.setSizePolicy(policy)
+                if was_visible:
+                    label.show()
+            except RuntimeError:
+                pass
+            return False
+        try:
+            viewport = scroll.viewport()
+            # ② 挂回新视口（与 QScrollArea.setWidget 的父子关系保持一致）
+            label.setParent(viewport)
+            label.setSizePolicy(policy)
+            try:
+                label.setFocusProxy(viewport)
+            except Exception:  # noqa: BLE001 - 旧焦点代理可能已失效，忽略
+                pass
+            if was_visible:
+                label.show()
+        except RuntimeError as exc:  # noqa: BLE001
+            print("[image] 滚动控件重新挂载失败: %r" % (exc,))
+            return False
+        return not is_deleted(label)
+
+    def _restore_cpu_viewport(self):
+        """强制回到普通 QWidget 视口（GPU 不可用时的兜底路径）。
+
+        Returns:
+            bool: 是否已处于普通 QWidget 视口且滚动控件存活。
+        """
+        scroll = getattr(self, "_scroll", None)
+        if scroll is None or is_deleted(scroll):
+            return False
+        try:
+            viewport = scroll.viewport()
+            is_gl = (QOpenGLWidget is not None
+                     and isinstance(viewport, QOpenGLWidget))
+        except RuntimeError:
+            is_gl = True
+        if not is_gl:
+            # 普通视口，但滚动控件可能已经被删（历史遗留）→ 重建
+            label = getattr(self, "_label", None)
+            if label is None or is_deleted(label):
+                if not self._rebuild_image_label():
+                    return False
+                try:
+                    self._apply_zoom()
+                except Exception:  # noqa: BLE001
+                    pass
+            return True
+        if not self._swap_viewport(QWidget()):
+            return False
+        try:
+            self._apply_zoom()
+        except Exception:  # noqa: BLE001
+            pass
+        return True
+
+    @staticmethod
+    def _gl_context_available():
+        """当前环境能否真正创建 OpenGL 上下文。
+
+        打包版在部分机器（无显卡驱动 / 远程桌面 / 虚拟机）上创建不了 GL 上下文，
+        此时 ``QOpenGLWidget`` 视口会**画不出任何东西**（整块黑）。这里在装
+        GL 视口**之前**先探一次，探不到就直接留在 CPU 渲染路径。
+
+        Returns:
+            bool: True 表示可以创建上下文（或探测能力不可用，保持旧行为）。
+        """
+        context_cls = None
+        for module_name in ("PyQt6.QtGui", "PyQt5.QtGui"):
+            try:
+                module = __import__(module_name, fromlist=["QOpenGLContext"])
+                context_cls = getattr(module, "QOpenGLContext", None)
+            except Exception:  # noqa: BLE001
+                context_cls = None
+            if context_cls is not None:
+                break
+        if context_cls is None:
+            return True     # 探测不了就不拦（保持既有行为）
+        try:
+            ctx = context_cls()
+            if not ctx.create():
+                return False
+            ok = bool(ctx.isValid())
+            try:
+                ctx.doneCurrent()
+            except Exception:  # noqa: BLE001
+                pass
+            return ok
+        except Exception:  # noqa: BLE001 - 探测异常不拦（保持既有行为）
+            return True
+
+    def _schedule_gl_health_check(self, gl):
+        """GL 视口装上后核对上下文是否真的可用；不可用则自动回退 CPU。
+
+        ``QOpenGLWidget`` 的上下文是在**首次绘制**时才创建的：创建失败时 Qt
+        只在控制台打印一行 "Failed to create context"，视图区则是一整块黑。
+        这里在可见后延后检查 ``isValid()``，发现上下文没起来就回退。
+
+        Args:
+            gl: 已安装的 QOpenGLWidget 视口。
+        """
+        def _check():
+            try:
+                if not getattr(self, "_gpu_rendering", False):
+                    return
+                if is_deleted(self) or is_deleted(gl):
+                    return
+                if not gl.isVisible():
+                    return          # 还没显示，等下一次检查
+                if gl.isValid():
+                    return          # 上下文正常
+                print("[image] OpenGL 上下文不可用，自动回退到 CPU 渲染")
+                self.set_gpu_rendering(False)
+            except Exception:  # noqa: BLE001 - 健康检查绝不抛
+                pass
+
+        for delay in (600, 2000):
+            try:
+                QTimer.singleShot(delay, _check)
+            except Exception:  # noqa: BLE001
+                pass
+
     @property
     def gpu_rendering(self) -> bool:
         """当前是否已把滚动区视口替换为 OpenGL 视口。"""
@@ -771,6 +971,10 @@ class ImageRenderer(QWidget):
         说明（诚实边界）：图片解码仍在侧栏线程池里由 CPU 完成（JPEG/PNG 解码无法
         GPU 化）；这里换视口改变的是**缩放采样与重绘合成**的路径——QPainter 在
         OpenGL 表面上画 QPixmap 时由 Qt 上传为纹理、由 GPU 完成缩放与合成。
+
+        失败语义（本次修复重点）：换视口会连带销毁滚动控件，进而让整个视图区
+        变成黑块。因此这里**换完必须自检**：滚动控件存活且图片仍在位图上，
+        否则立即自动回退到普通 QWidget 视口并重新贴图——**绝不静默黑屏**。
 
         Args:
             enabled: True 换 GL 视口；False 恢复普通 QWidget 视口。
@@ -788,30 +992,42 @@ class ImageRenderer(QWidget):
         if enabled:
             if QOpenGLWidget is None:
                 return False
+            # 装 GL 视口前先探一次上下文：探不到就别装（否则整块黑）
+            if not self._gl_context_available():
+                print("[image] 无法创建 OpenGL 上下文，保持 CPU 渲染")
+                self._restore_cpu_viewport()
+                return False
             try:
                 gl = QOpenGLWidget()
             except Exception:
                 return False
-            try:
-                scroll.setViewport(gl)
-            except Exception:
+            if not self._swap_viewport(gl):
                 try:
                     gl.deleteLater()
-                except Exception:
+                except Exception:  # noqa: BLE001
                     pass
+                # 视口换不掉：回到普通视口，保证界面可用（不留黑屏）
+                self._restore_cpu_viewport()
                 return False
             self._gpu_rendering = True
+            self._schedule_gl_health_check(gl)
         else:
-            try:
-                scroll.setViewport(QWidget())
-            except Exception:
+            if not self._swap_viewport(QWidget()):
+                self._restore_cpu_viewport()
                 return False
             self._gpu_rendering = False
         # 视口尺寸/设备像素比可能变化：按当前缩放模式重算一次，避免图片错位
         try:
             self._apply_zoom()
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
+        # 自检：滚动控件必须还活着，否则回退（绝不留黑屏）
+        label = getattr(self, "_label", None)
+        if label is None or is_deleted(label):
+            print("[image] 视口切换后滚动控件丢失，自动回退到 CPU 渲染")
+            self._gpu_rendering = False
+            self._restore_cpu_viewport()
+            return False
         return True
 
     def zoom_in(self):
@@ -853,7 +1069,12 @@ class ImageRenderer(QWidget):
         self._stop_movie()
         self.stop_live()
         self._original = QPixmap()
-        self._label.clear()
+        label = getattr(self, "_label", None)
+        if label is not None and not is_deleted(label):
+            try:
+                label.clear()
+            except RuntimeError:
+                pass
         self._folder_images = []
         self._current_index = 0
         self.doc_path = None

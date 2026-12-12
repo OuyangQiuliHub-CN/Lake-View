@@ -276,6 +276,15 @@ class ThumbnailService(QObject):
         except Exception as e:
             _log("启动缩略图预读子进程失败，回退进程内渲染: %s" % e)
             self._failed = True
+            # 已经拉起过的 worker 要先回收，否则会变成孤儿进程
+            # （只清空列表会让已启动的子进程继续挂在后台）。
+            for worker in list(self._workers):
+                proc = worker.get("proc")
+                try:
+                    if proc is not None and proc.poll() is None:
+                        proc.kill()
+                except Exception:
+                    pass
             self._workers = []
 
     def _alive(self):
@@ -347,9 +356,17 @@ class ThumbnailService(QObject):
                 self._cache[key] = (raw, pw, ph)
                 self._requested.discard(key)
                 self.thumbnail_ready.emit(doc_id, page, raw, pw, ph)
+            else:
+                # 回包没有像素数据（编码失败 / 被截断）：放行并转进程内回退，
+                # 否则该页永远停在占位框（既不重试也不回退）。
+                self._requested.discard((doc_id, page))
+                self._fallback(doc_id, page)
         elif t == "error":
-            # 出错页：放行，下次 request 可重试或走回退
-            self._requested.discard((m.get("id"), m.get("page")))
+            # 出错页：放行并转进程内回退，保证缩略图仍会出现
+            doc_id = m.get("id")
+            page = m.get("page")
+            self._requested.discard((doc_id, page))
+            self._fallback(doc_id, page)
 
     def _fallback(self, doc_id, page):
         path = self._docs.get(doc_id)
