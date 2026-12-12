@@ -149,6 +149,49 @@ Root: HKA; Subkey: "SOFTWARE\Lake View"; ValueType: string; ValueName: "InstallP
 ; 清理可能存在的重复右键菜单项（旧版本遗留）
 Root: HKCR; Subkey: ".pdf\shell\openwithlakeview"; Flags: uninsdeletekey
 
+
+; ── 注册为「可处理文件类型的应用」（让本程序出现在系统默认应用列表）────────
+; 为什么必须有：Windows 11 的「设置 > 应用 > 默认应用」只列出**已登记能力**的
+; 应用。桌面程序的标准做法是：
+;   ① HKLM\SOFTWARE\RegisteredApplications  → 指向 ② 的路径
+;   ② <②>\Capabilities + \FileAssociations   → 声明「我能打开哪些扩展名」
+; 只注册 AUMID 的 ActivatableClasses（UWP 机制）时，系统设置页**看不到**本程序
+; ——用户反馈「点击『在 Windows 设置中管理文件类型』按钮，默认应用里没有」
+; 就是这个原因（真机确认）。
+;
+; ⚠️ 这**不是**注册默认打开方式：只声明能力，不写任何 `.ext` 默认值、
+;    不写 UserChoice。默认交给用户在设置里自己选（符合既定策略）。
+Root: HKLM; Subkey: "SOFTWARE\RegisteredApplications"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: "Software\{#MyAppName}\Capabilities"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationName"; ValueData: "{#MyAppName}"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "轻量 Windows 桌面文档查看器（PDF / Markdown / 文本 / 网页 / 图片）"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities"; ValueType: string; ValueName: "ApplicationIcon"; ValueData: "{app}\{#MyAppExeName},0"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pdf"; ValueData: "{#MyAppName}.PDF"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".txt"; ValueData: "{#MyAppName}.Text"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".md"; ValueData: "{#MyAppName}.MD"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".html"; ValueData: "{#MyAppName}.Web"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".htm"; ValueData: "{#MyAppName}.Web"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xhtml"; ValueData: "{#MyAppName}.Web"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".mhtml"; ValueData: "{#MyAppName}.Web"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".png"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpg"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jpeg"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".jfif"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".bmp"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".gif"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tiff"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tif"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".webp"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ico"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pbm"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".pgm"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".ppm"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".wbmp"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".tga"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".svg"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".xpm"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heic"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".heif"; ValueData: "{#MyAppName}.Image"; Flags: uninsdeletevalue; Check: ShouldInstallM
+
 ; ── 默认文件关联：只有 4 组（PDF / MD / TXT / 网页）────────────────────────
 ; `.ext` 默认值 + `.ext\OpenWithProgIDs` 全部绑定安装向导里的同名 Tasks：默认勾选
 ; 的组必然写入，未勾选（TXT/网页）的组一条都不写。**图片类型（19 种）不在此处写

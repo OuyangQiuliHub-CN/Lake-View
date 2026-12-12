@@ -669,8 +669,15 @@ class SettingsDialog(QDialog):
         使用显式 AUMID 深链，避免用户自己在设置里翻找；系统页面的开关由用户
         自行控制，本程序不写 UserChoice（该键带哈希校验，强写会被 Windows 重置）。
         """
-        url = ("ms-settings:defaultapps?registeredAppUserModelId="
-               "lakeview.viewer.1")
+        # ⚠️ 必须用 registeredAppMachine（对应
+        #    HKLM\SOFTWARE\RegisteredApplications 里的 ValueName），
+        #    而不是 registeredAppUserModelId：
+        #    后者走 UWP 的 AUMID 定位机制，本程序只注册了 ActivatableClasses，
+        #    系统设置页**根本列不出它** → 用户点了按钮看到的是空白页
+        #    （真机反馈「默认应用里没有」）。
+        #    安装器现在会写 RegisteredApplications + Capabilities\FileAssociations，
+        #    用 registeredAppMachine 才能直达本程序的默认应用页。
+        url = "ms-settings:defaultapps?registeredAppMachine=Lake View"
         try:
             QDesktopServices.openUrl(QUrl(url))
         except Exception as exc:
