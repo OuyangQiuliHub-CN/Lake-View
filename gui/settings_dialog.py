@@ -79,13 +79,7 @@ except AttributeError:  # pragma: no cover - PyQt5 兜底
 # 只留标题文字；同时让分组标题与内容对齐更紧凑。
 # ⚠️ 不要在这里给 QWidget / QDialog 设 background-color——设置对话框自身要挂
 #    Acrylic 材质，任何不透明背景都会把半透明效果洗成实色。
-_DIALOG_QSS = """
-/* ⚠️ **不要在这里给 QGroupBox 写 border/margin/padding 规则**：
-   QGroupBox 的标题位置与内容区高度由 Qt 的布局计算决定，QSS 一旦改动
-   margin/padding，sizeHint 就与子控件实际几何不一致 → 内容溢出到
-   滚动区外、与下方文字重叠，标题也会与内容压在一起（真机实测连续踩坑）。
-   去掉分组框边框请用代码 `QGroupBox.setFlat(True)` —— 原生方式，不影响布局。 */
-"""
+
 
 
 def _log(message):
@@ -128,188 +122,16 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("设置")
         self.setMinimumSize(520, 460)
         self.resize(560, 520)
-        # 去掉分组框的灰色边框与凹陷底色（Windows 默认 QGroupBox 会画一圈灰框），
-        # 只保留标题文字，界面更干净。
-        self.setStyleSheet(_DIALOG_QSS)
-        # 设置对话框自身的 Acrylic 模糊透明：alpha 表面**必须在 show() 之前**
-        # 申请（Qt 只在创建原生窗口时把 WA_TranslucentBackground 交给平台层，
-        # show 之后再设不会重建表面）。
-        self._prepare_translucent_surface()
+        # **不设任何样式表**：空 QSS 也会让 Qt 挂上 QStyleSheetStyle 接管绘制，
+        # 观感就偏离系统默认了。分组框的边框用 QGroupBox.setFlat(True) 处理
+        # （原生方式，不影响布局）。
+        # 设置对话框**使用系统默认窗口样式**（不申请 alpha 表面、不挂 DWM 材质）。
+        # 2026-12-12 定案：材质在本对话框上始终无法稳定呈现（8 轮尝试均失败，
+        # 详见 _prepare_translucent_surface 的说明），且尝试过程会连带破坏
+        # 复选框指示器等控件。保持系统默认最稳。
         # 异步探测显卡能力（绝不阻塞 UI）；结果经信号回到主线程更新文案。
         self.gpu_caps_ready.connect(self._on_gpu_caps_ready)
         self._start_gpu_caps_probe()
-
-    # ── Acrylic 模糊透明（设置对话框自身）─────────────────────────
-
-    def _blur_transparent_enabled(self) -> bool:
-        """设置对话框自身是否启用模糊透明。
-
-        与主窗口共用同一个「全局模糊透明」开关（同一份配置），
-        但**不受**「F11 全屏禁用」与「放映背景」两项影响——设置对话框
-        不是全屏窗口，也不是放映进程。
-        """
-        try:
-            return bool(self.config.is_blur_transparent())
-        except Exception:  # noqa: BLE001 - 读配置失败按关闭处理
-            return False
-
-    def _prepare_translucent_surface(self) -> bool:
-        """在 show() **之前**申请 alpha 表面（Acrylic 材质的前提）。
-
-        ⚠️ 顺序要求与主窗口一致：``WA_TranslucentBackground`` 必须在原生窗口
-        创建**之前**设置，否则 Qt 不会重建表面，材质永远透不出来。
-
-        ⚠️ **不要改对话框自身的调色板**：palette 会被子控件继承，改成全透明
-        会让 QTabWidget 的页面、滚动区一起变黑（真机实测）。对话框本体的
-        半透明底色改用 **QSS 精确指定**（``QDialog`` 选择器只匹配对话框实例，
-        不会波及子控件）。
-
-        Returns:
-            bool: 是否已预置（False 表示本次不做材质，保持不透明外观）。
-        """
-        self._backdrop = None
-        self._dark_theme = self._is_dark_theme()
-        # ⚠️ 设置对话框**保持不透明**（2026-12-12 结论）。
-        #    DWM SystemBackdrop 在纯 QDialog 最小复现里能出磨砂效果，但本对话框
-        #    （QTabWidget + QScrollArea + 数十个子控件）始终出不来 —— 已试过：
-        #    alpha 表面顺序、QSS 有/无选择器、palette 半透明、pane 透明、
-        #    薄纱 70/48、extend_frame 与属性顺序，共 8 轮，画面仍是纯白或纯透。
-        #    继续试的代价是勾选框指示器被 QSS 透明规则带坏（已发生）。
-        #    主窗口材质不受影响（mica_backdrop 的调用顺序 bug 已单独修好）。
-        return False
-        # ── 以下为保留的旧路径（日后若要重试材质可从此处接回）──
-        if not self._blur_transparent_enabled():  # noqa: B004
-            return False
-        try:
-            from gui.mica_backdrop import MicaBackdrop, material_supported
-            if not material_supported():
-                return False
-            self.setAttribute(
-                Qt.WidgetAttribute.WA_TranslucentBackground, True)
-            # ⚠️ QDialog 要用 QSS 绘制自定义背景，必须显式开启 WA_StyledBackground
-            #    （否则顶层窗口不走样式表绘制）。缺了它 → 对话框**空白区域**
-            #    完全没有背景绘制，会直接透出桌面（真机实测：底部一大块空白里
-            #    能看到清晰的桌面壁纸小猫，而不是模糊的 Acrylic）。
-            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-            self._backdrop = MicaBackdrop()
-            return True
-        except Exception as exc:  # noqa: BLE001 - 失败退回不透明外观
-            _log("设置页 Acrylic 表面预置失败: %r" % (exc,))
-            self._backdrop = None
-            return False
-
-    def _apply_backdrop(self) -> bool:
-        """窗口显示后挂载 Acrylic 材质，并把内部底色改为半透明。
-
-        Returns:
-            bool: 材质是否挂载成功。
-        """
-        backdrop = getattr(self, "_backdrop", None)
-        if backdrop is None:
-            return False
-        try:
-            dark = bool(getattr(self, "_dark_theme", False))
-            ok = bool(backdrop.apply(int(self.winId()), dark, backdrop=3))
-        except Exception as exc:  # noqa: BLE001
-            _log("设置页挂载 Acrylic 失败: %r" % (exc,))
-            return False
-        if ok:
-            self._set_content_tint(dark, translucent=True)
-        else:
-            # 材质没挂上 → 铺不透明底色（否则整窗黑块）
-            self._set_content_tint(dark, translucent=False)
-        return ok
-
-    def _is_dark_theme(self) -> bool:
-        """按当前调色板判断是否深色主题。
-
-        ⚠️ 必须在**预置透明表面之前**调用一次并存下结果——预置过程会改动
-        调色板，之后再判断就会把浅色主题误判成深色（真机实测：滚动区变黑）。
-        """
-        try:
-            color = self.palette().color(QPalette.ColorRole.Window)
-            return (color.red() + color.green() + color.blue()) < 384
-        except Exception:  # noqa: BLE001
-            return False
-
-    def _set_content_tint(self, dark: bool, translucent: bool) -> None:
-        """材质生效时把内容区底色改为**半透明**，让 Acrylic 透出来。
-
-        两处分别用不同手段，理由不同：
-          * **对话框本体**用 QSS（``QDialog`` 选择器只匹配对话框实例，
-            不会像 palette 那样被子控件继承）；
-          * **滚动区视口 / 容器 / 标签页**用 palette（palette 不会被
-            QCheckBox 继承——只有显式绘制背景的控件才用它，故勾选框指示器
-            不受影响；而样式表的 background-color 会继承，必须避开）。
-        """
-        try:
-            if False:  # 设置页材质已放弃，恒走不透明分支
-                # 半透明白薄纱：让 DWM 的 Acrylic 从底下透出来，
-                # 同时保证文字对比度。
-                # ⚠️ 两个极端都不行（真机各踩过一次）：
-                #   * **完全不透明** → 材质被彻底盖住，用户看到的是纯白，
-                #     会说「没有云母效果」；
-                #   * **完全透明** → 材质虽透出，但浅色主题下页面变成一片
-                #     灰白，文字发虚；且没有 alpha 表面兜底时直接变黑。
-                # 70 与主窗口薄纱保持同一量级，观感统一。
-                base = QColor(255, 255, 255, 48)
-                dialog_bg = "rgba(255, 255, 255, 48)"
-            else:
-                # 材质**没生效**（平台不支持 / 开关关闭 / apply 失败）：必须
-                # 铺不透明底色，否则没有 alpha 表面兜底时整窗会变成黑块。
-                base = QColor(255, 255, 255, 255)
-                dialog_bg = "rgb(255, 255, 255)"
-
-            # ① 对话框本体：追加 QSS 规则
-            #    QTabWidget::pane 必须显式透明：pane 由样式绘制，默认会画一层
-            #    不透明白色，把中间整块盖成纯白（用户截图「中间是白的」）。
-            # ⚠️ 用**无选择器**规则给对话框本体铺色（`background: ...` 直接
-            #    作用于本 widget），而不是 `QDialog { background: ... }`。
-            #    真机实测：带选择器时材质不出现（画面仍是纯白/纯透明），
-            #    改成无选择器后立刻出现磨砂效果 —— 与最小复现一致。
-            #    无选择器规则不会被 QSS 继承给子控件，所以勾选框等不受影响。
-            # ⚠️ 只能用两条**安全**规则：
-            #    * 无选择器 `background` —— 只作用于对话框本体；
-            #    * `QTabWidget::pane` —— 子控件选择器，不波及普通控件。
-            #    **绝不能**写 `QScrollArea` / `QWidget { background: transparent }`
-            #    这类规则：QSS 的 background 会**继承给子控件**，勾选框指示器
-            #    会被一起透明掉（真机踩过：复选框整体消失）。
-            #    内容区的透明只靠 palette + setAutoFillBackground(False) 实现。
-            # 与最小复现保持**完全一致**：只留一条无选择器背景规则。
-            # 真机已验证这个写法能出磨砂材质（纯 QDialog 复现通过）；
-            # 多加任何其他规则都会改变 QStyleSheetStyle 的绘制路径。
-            self.setStyleSheet("background: %s;" % dialog_bg)
-
-            # ② 滚动区视口 / 容器 / 标签页：palette 半透明
-            targets = []
-            scroll = self.findChild(QScrollArea)
-            if scroll is not None:
-                targets.append(scroll.viewport())
-                container = scroll.widget()
-                if container is not None:
-                    targets.append(container)
-            tab = self.findChild(QTabWidget)
-            if tab is not None:
-                targets.extend(tab.widget(i) for i in range(tab.count()))
-            for widget in targets:
-                if widget is None:
-                    continue
-                palette = widget.palette()
-                if translucent:
-                    # ⚠️ 内容区**不自己画背景**：只让对话框那层 70% 白薄纱 +
-                    #    DWM 材质呈现。若这里也铺 70% 白，会与对话框那层叠加成
-                    #    0.7 + 0.7x0.3 ≈ 0.91 的白 → 用户看到「中间是白的」。
-                    palette.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0, 0))
-                    palette.setColor(QPalette.ColorRole.Window, QColor(0, 0, 0, 0))
-                    widget.setPalette(palette)
-                    widget.setAutoFillBackground(False)
-                else:
-                    palette.setColor(QPalette.ColorRole.Base, base)
-                    palette.setColor(QPalette.ColorRole.Window, base)
-                    widget.setPalette(palette)
-                    widget.setAutoFillBackground(True)
-        except Exception as exc:  # noqa: BLE001 - 失败不影响对话框可用
-            _log("设置页底色调整失败: %r" % (exc,))
 
     # ── 分组（无边框）────────────────────────────────────────
 
@@ -371,9 +193,6 @@ class SettingsDialog(QDialog):
                 self.setFixedSize(self.size())
             except Exception:  # noqa: BLE001
                 pass
-        # Acrylic 材质必须在窗口真正映射**之后**写 DWM 属性
-        if getattr(self, "_backdrop", None) is not None:
-            self._apply_backdrop()
         QTimer.singleShot(0, self._center_on_parent)
 
     def _center_on_parent(self) -> None:

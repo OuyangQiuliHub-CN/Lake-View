@@ -65,6 +65,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 修复 `import fitz` 向 stdout 打印弃用警告（会污染缩略图 worker 的 JSON 协议通道）
 - 修复批注浮动工具栏边缘锯齿（QSS 半透明圆角无抗锯齿，改为 `paintEvent` 自绘）
 
+### 1.7.0 发布前收尾（同日）
+
+- **Qt 绑定迁移：PyQt6 → PySide6**（`utils/qt_binding.py` 新增绑定选择层）
+  - 合规原因：PyQt6 是 GPL-3.0-only，与 PyMuPDF 的 AGPL-3.0 **互不兼容**；
+    PySide6 是 LGPL-3.0，AGPLv3 项目可合法链接。打包产物**只含 PySide6**，
+    并在构建期校验「不得出现 PyQt6/PyQt5」
+  - 保留 PyQt5 回退分支（已冻结的 Win7 遗留版）
+  - `pyqtSignal` 等别名由兼容层导出，13 个文件、40+ 处信号定义无需改动
+- **修复 DWM 材质「写入成功却不渲染」**：`DwmExtendFrameIntoClientArea` 必须在
+  `DwmSetWindowAttribute(38, SYSTEMBACKDROP)` **之前**调用。顺序反了时两个调用
+  都返回 `0x00000000`、`backdrop_readback` 也读到 3，但画面完全无模糊 —— 极难察觉
+- **修复打包版打开图片时主视图区全黑**：`QScrollArea.setViewport()` 会删除旧视口，
+  而 `setWidget()` 把滚动控件 reparent 到视口之下 → 换视口时 `QLabel` 被连带销毁。
+  CPU 回退路径同样调 `setViewport()`，所以「关掉 GPU 加速」也救不回来
+- **修复滚动条仍是旧样式**：Qt 6 已移除 `PE_ScrollBarGroove`，轨道底改由
+  `CE_ScrollBarAddPage/SubPage` 绘制；且只委托绘制不够，`PM_ScrollBarExtent`
+  必须一并改用 Fusion 的值，否则滑块仍是原生尺寸
+- **修复视图区背景变黑**：`setPalette(QPalette())` 的默认调色板所有角色都是黑色；
+  且「视图背景透明」在没有 alpha 表面兜底时会显示为纯黑
+- **窗口尺寸按 Qt 官方 High-DPI 口径计算**：一律用逻辑像素，尺寸取
+  `min(设计值, availableGeometry() - 边框)`，最小尺寸也不得超出可用区
+  （本机可用区 1536×816，原 `min 940×700` + 设计高 860 会把窗口顶出屏幕）
+- **窗口首次显示按可用区居中**（Qt 默认按整屏放置，任务栏占底部导致视觉偏下）
+- **菜单栏/标签栏不再透出桌面**：本环境 `baseStyle` 是 `QCommonStyle`，
+  它不绘制 QMenuBar/QTabBar 背景，改用控件级 QSS 补齐并加悬停/按下反馈
+- **重画应用图标**：多尺寸分级绘制（16–32 用简化版保证清晰，40+ 用精细版），
+  并提供 `tools/draw_app_icon.py`、`tools/remove_bg_by_seed.py` 两个工具
+- **安装器不再注册默认打开方式**：`.pdf/.md/.txt/.html/.htm` 的默认值写入全部停用，
+  默认应用交由用户在「Windows 设置 > 默认应用」选择（程序内保留直达入口）
+- **设置页恢复系统默认窗口样式**（不申请 alpha 表面、不挂 DWM 材质、不设样式表）
+- 新增 `CONTRIBUTING.md`；`LICENSE` 由占位文本替换为 **AGPL-3.0 全文**
+- 修复 `build.py` 的产物清理在文件被占用时会 fallback 到 `shutil.rmtree`
+  （批量删除会被安全策略拦截），改为纯 `os.rename`
+
 ## [1.6.0] - 2026-12-11 — 未公开发布（内部迭代）
 
 ### Added
