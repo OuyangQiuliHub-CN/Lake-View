@@ -100,9 +100,15 @@ def trash(path):
   dest = os.path.join(TRASH_ROOT, f"{name}_{ts}")
   i = 1
   while os.path.exists(dest):
-    dest = os.path.join(TRASH_ROOT, f"{name}_{ts}_{i}")
-    i += 1
-  shutil.move(path, dest)
+        dest = os.path.join(TRASH_ROOT, f"{name}_{ts}_{i}")
+        i += 1
+  # ⚠️ 用 os.rename 而不是 shutil.move：shutil.move 在 os.rename 失败时
+  #    （典型原因：目标目录里的文件被占用，例如 view.exe 还在运行）会
+  #    **fallback 到「复制 + shutil.rmtree」** —— rmtree 属于批量删除，
+  #    在本机沙箱下直接触发「批量删除需确认」拦截（一次 1589 个文件，
+  #    BUILD_RC=1）。os.rename 是纯改名，失败就抛异常由调用方跳过。
+  #    项目内所有产物都在同一卷，改名永远可用。
+  os.rename(path, dest)
   log(f"已移到 build_trash/: {name}")
 
 

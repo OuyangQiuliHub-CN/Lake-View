@@ -72,3 +72,6 @@ secrets.json
 
 # Windows 保留设备名（误建文件，git 无法索引）
 nul
+
+# 图像生成产物（AI 生成图，不入库）
+generated-images/
