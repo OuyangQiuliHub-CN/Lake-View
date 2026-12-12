@@ -20,6 +20,7 @@ from typing import Dict, Optional
 from gui._qt_compat import (
     QApplication,
     QCheckBox,
+    QColor,
     QDialog,
     QDialogButtonBox,
     QGroupBox,
@@ -136,15 +137,137 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("设置")
         self.setMinimumSize(520, 460)
         self.resize(560, 520)
-        # 不可用鼠标拖动改变大小：设置项内容固定，用可变尺寸会让「应用 / 确定」
-        # 的位置飘忽；锁定后布局稳定。
-        self.setFixedSize(self.width(), self.height())
         # 去掉分组框的灰色边框与凹陷底色（Windows 默认 QGroupBox 会画一圈灰框），
         # 只保留标题文字，界面更干净。
         self.setStyleSheet(_DIALOG_QSS)
+        # 设置对话框自身的 Acrylic 模糊透明：alpha 表面**必须在 show() 之前**
+        # 申请（Qt 只在创建原生窗口时把 WA_TranslucentBackground 交给平台层，
+        # show 之后再设不会重建表面）。
+        self._prepare_translucent_surface()
         # 异步探测显卡能力（绝不阻塞 UI）；结果经信号回到主线程更新文案。
         self.gpu_caps_ready.connect(self._on_gpu_caps_ready)
         self._start_gpu_caps_probe()
+
+    # ── Acrylic 模糊透明（设置对话框自身）─────────────────────────
+
+    def _blur_transparent_enabled(self) -> bool:
+        """设置对话框自身是否启用模糊透明。
+
+        与主窗口共用同一个「全局模糊透明」开关（同一份配置），
+        但**不受**「F11 全屏禁用」与「放映背景」两项影响——设置对话框
+        不是全屏窗口，也不是放映进程。
+        """
+        try:
+            return bool(self.config.is_blur_transparent())
+        except Exception:  # noqa: BLE001 - 读配置失败按关闭处理
+            return False
+
+    def _prepare_translucent_surface(self) -> bool:
+        """在 show() **之前**申请 alpha 表面（Acrylic 材质的前提）。
+
+        ⚠️ 顺序要求与主窗口一致：``WA_TranslucentBackground`` 必须在原生窗口
+        创建**之前**设置，否则 Qt 不会重建表面，材质永远透不出来。
+
+        ⚠️ **不要改对话框自身的调色板**：palette 会被子控件继承，改成全透明
+        会让 QTabWidget 的页面、滚动区一起变黑（真机实测）。对话框本体的
+        半透明底色改用 **QSS 精确指定**（``QDialog`` 选择器只匹配对话框实例，
+        不会波及子控件）。
+
+        Returns:
+            bool: 是否已预置（False 表示本次不做材质，保持不透明外观）。
+        """
+        self._backdrop = None
+        self._dark_theme = self._is_dark_theme()
+        if not self._blur_transparent_enabled():
+            return False
+        try:
+            from gui.mica_backdrop import MicaBackdrop, material_supported
+            if not material_supported():
+                return False
+            self.setAttribute(
+                Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            self._backdrop = MicaBackdrop()
+            return True
+        except Exception as exc:  # noqa: BLE001 - 失败退回不透明外观
+            _log("设置页 Acrylic 表面预置失败: %r" % (exc,))
+            self._backdrop = None
+            return False
+
+    def _apply_backdrop(self) -> bool:
+        """窗口显示后挂载 Acrylic 材质，并把内部底色改为半透明。
+
+        Returns:
+            bool: 材质是否挂载成功。
+        """
+        backdrop = getattr(self, "_backdrop", None)
+        if backdrop is None:
+            return False
+        try:
+            dark = bool(getattr(self, "_dark_theme", False))
+            ok = bool(backdrop.apply(int(self.winId()), dark, backdrop=3))
+        except Exception as exc:  # noqa: BLE001
+            _log("设置页挂载 Acrylic 失败: %r" % (exc,))
+            return False
+        if ok:
+            self._set_content_tint(dark, translucent=True)
+        return ok
+
+    def _is_dark_theme(self) -> bool:
+        """按当前调色板判断是否深色主题。
+
+        ⚠️ 必须在**预置透明表面之前**调用一次并存下结果——预置过程会改动
+        调色板，之后再判断就会把浅色主题误判成深色（真机实测：滚动区变黑）。
+        """
+        try:
+            color = self.palette().color(QPalette.ColorRole.Window)
+            return (color.red() + color.green() + color.blue()) < 384
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _set_content_tint(self, dark: bool, translucent: bool) -> None:
+        """材质生效时把内容区底色改为**半透明**，让 Acrylic 透出来。
+
+        两处分别用不同手段，理由不同：
+          * **对话框本体**用 QSS（``QDialog`` 选择器只匹配对话框实例，
+            不会像 palette 那样被子控件继承）；
+          * **滚动区视口 / 容器 / 标签页**用 palette（palette 不会被
+            QCheckBox 继承——只有显式绘制背景的控件才用它，故勾选框指示器
+            不受影响；而样式表的 background-color 会继承，必须避开）。
+        """
+        try:
+            if translucent:
+                base = QColor(28, 28, 30, 235) if dark else QColor(249, 249, 250, 235)
+                dialog_bg = ("rgba(28, 28, 30, 235)" if dark
+                             else "rgba(249, 249, 250, 235)")
+            else:
+                base = QColor(0, 0, 0, 0)
+                dialog_bg = "transparent"
+
+            # ① 对话框本体：追加 QSS 规则
+            self.setStyleSheet(
+                _DIALOG_QSS + "\nQDialog { background: %s; }\n" % dialog_bg)
+
+            # ② 滚动区视口 / 容器 / 标签页：palette 半透明
+            targets = []
+            scroll = self.findChild(QScrollArea)
+            if scroll is not None:
+                targets.append(scroll.viewport())
+                container = scroll.widget()
+                if container is not None:
+                    targets.append(container)
+            tab = self.findChild(QTabWidget)
+            if tab is not None:
+                targets.extend(tab.widget(i) for i in range(tab.count()))
+            for widget in targets:
+                if widget is None:
+                    continue
+                palette = widget.palette()
+                palette.setColor(QPalette.ColorRole.Base, base)
+                palette.setColor(QPalette.ColorRole.Window, base)
+                widget.setPalette(palette)
+                widget.setAutoFillBackground(True)
+        except Exception as exc:  # noqa: BLE001 - 失败不影响对话框可用
+            _log("设置页底色调整失败: %r" % (exc,))
 
     # ── 窗口定位 ──────────────────────────────────────────────
 
@@ -168,6 +291,22 @@ class SettingsDialog(QDialog):
         边框已定，再定位才准确。
         """
         super().showEvent(event)
+        # ── 锁定窗口尺寸（不可用鼠标拖动改变大小）────────────────────
+        # ⚠️ **必须在这里锁，不能在 __init__ 里锁**：__init__ 时布局尚未计算，
+        #    resize() 给的尺寸不是内容真正需要的尺寸；在高 DPI（150%）下会
+        #    锁出一个比内容高的窗口，底部多出的区域没有任何控件绘制 →
+        #    出现一块**黑色矩形**（用户真机截图）。
+        #    到 showEvent 时 Qt 已按布局的 sizeHint 调整过，size() 正好贴合
+        #    内容；此时 setFixedSize 尺寸不变，不会触发 resize、不会闪烁。
+        if not getattr(self, "_size_locked", False):
+            self._size_locked = True
+            try:
+                self.setFixedSize(self.size())
+            except Exception:  # noqa: BLE001
+                pass
+        # Acrylic 材质必须在窗口真正映射**之后**写 DWM 属性
+        if getattr(self, "_backdrop", None) is not None:
+            self._apply_backdrop()
         QTimer.singleShot(0, self._center_on_parent)
 
     def _center_on_parent(self) -> None:
