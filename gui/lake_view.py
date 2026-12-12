@@ -1170,6 +1170,14 @@ class LakeViewViewer(QMainWindow):
         
         # 放映菜单（PPT 式全屏放映）
         slideshow_menu = menubar.addMenu("放映")
+
+        # 「帮助」菜单：目前只放「检查更新…」，入口打开设置页的「更新」页签。
+        # 更新逻辑本身在 settings_dialog / auto_update / updater 里，
+        # 这里只做入口，避免菜单层再复制一份检查流程。
+        help_menu = menubar.addMenu("帮助")
+        self.check_update_action = QAction("检查更新…", self)
+        self.check_update_action.triggered.connect(self._open_settings_update)
+        help_menu.addAction(self.check_update_action)
         
         self.slideshow_action = QAction("开始放映", self)
         self.slideshow_action.setShortcut(QKeySequence("F5"))
@@ -1584,6 +1592,21 @@ class LakeViewViewer(QMainWindow):
         from gui.print_page import PrintPage
         dlg = PrintPage(self.pdf_renderer, self.current_page, self, self.config)
         dlg.exec()
+
+    def _open_settings_update(self):
+        """打开设置对话框并直接切到「更新」页签（帮助菜单「检查更新…」）。"""
+        try:
+            from gui.settings_dialog import SettingsDialog
+            dialog = SettingsDialog(self, self)
+            self._settings_dialog = dialog
+            try:
+                # 页签顺序：通用(0) / 系统(1) / 更新(2) / 关于(3)
+                dialog.tabs.setCurrentIndex(2)
+                dialog.exec()
+            finally:
+                self._settings_dialog = None
+        except Exception as e:  # noqa: BLE001 - 入口失败只提示
+            self._set_status("打开更新设置失败：%s" % e)
 
     def _open_settings(self):
         """打开设置对话框（文件菜单「设置...」）。

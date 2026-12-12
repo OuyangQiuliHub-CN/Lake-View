@@ -301,6 +301,79 @@ class AppConfig:
         """
         return bool(self._config.get("view_blur_transparent", False))
 
+    # ── 更新（通道 / 代理 / 认证）──────────────────────────────────
+    # 后端能力在 utils/auto_update.py 与 utils/updater.py 里早已完整
+    # （双通道检查、逐文件 sha256 差异计划、独立更新器进程），
+    # 这里只补配置读写与代理 URL 拼装，供设置页「更新」页签使用。
+
+    def is_update_channel(self) -> str:
+        """更新通道：``"release"``（正式版，默认）或 ``"beta"``（测试版）。"""
+        value = str(self._config.get("update_channel", "release") or "release")
+        return "beta" if value.strip().lower() == "beta" else "release"
+
+    def set_update_channel(self, channel: str):
+        """写入更新通道（非 beta 一律落 release，避免脏值扩散）。"""
+        norm = "beta" if str(channel or "").strip().lower() == "beta" else "release"
+        self._config["update_channel"] = norm
+        self._save_config()
+
+    def get_update_proxy(self) -> str:
+        """代理服务器地址；空串表示**跟随系统代理**。"""
+        return str(self._config.get("update_proxy", "") or "")
+
+    def set_update_proxy(self, proxy: str):
+        self._config["update_proxy"] = str(proxy or "").strip()
+        self._save_config()
+
+    def get_update_proxy_user(self) -> str:
+        """代理认证用户名；留空表示不需要认证，或地址里已自带 user:pass@。"""
+        return str(self._config.get("update_proxy_user", "") or "")
+
+    def set_update_proxy_user(self, user: str):
+        self._config["update_proxy_user"] = str(user or "")
+        self._save_config()
+
+    def get_update_proxy_password(self) -> str:
+        """代理认证密码（明文存于用户配置，仅本机可读）。"""
+        return str(self._config.get("update_proxy_password", "") or "")
+
+    def set_update_proxy_password(self, password: str):
+        self._config["update_proxy_password"] = str(password or "")
+        self._save_config()
+
+    def build_update_proxy_url(self) -> str:
+        """把「地址 + 用户名 + 密码」拼成 auto_update 需要的代理 URL。
+
+        规则（顺序重要，避免把认证叠加两次）：
+          * 地址为空 → ``""``（调用方按「跟随系统代理」处理）；
+          * 地址里**已有 ``@``**（用户自己写了 ``user:pass@``）→ 原样返回，
+            **不再**拼接用户名密码；
+          * 地址无 scheme（``127.0.0.1:7890``）→ 补 ``http://``；
+          * 用户名/密码非空 → 插入到 ``scheme://`` 之后，
+            用户名与密码都做 percent-encode（``@`` ``:`` ``/`` 等会影响
+            解析，必须转义）；
+          * 用户名密码都为空 → 只补 scheme，不带认证段。
+        """
+        raw = self.get_update_proxy().strip()
+        if not raw:
+            return ""
+        if "://" in raw:
+            scheme, rest = raw.split("://", 1)
+        else:
+            scheme, rest = "http", raw
+        # 地址里已带认证（user:pass@host）→ 尊重用户写法，不再叠加
+        if "@" in rest:
+            return "%s://%s" % (scheme, rest)
+        user = self.get_update_proxy_user()
+        password = self.get_update_proxy_password()
+        if not user and not password:
+            return "%s://%s" % (scheme, rest)
+        from urllib.parse import quote
+        auth = quote(user, safe="")
+        if password:
+            auth += ":" + quote(password, safe="")
+        return "%s://%s@%s" % (scheme, auth, rest)
+
     def set_view_blur_transparent(self, enabled: bool):
         """启用/关闭查看视图背景模糊透明（写盘失败由调用方兜底）。"""
         self._config["view_blur_transparent"] = bool(enabled)

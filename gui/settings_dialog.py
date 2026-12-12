@@ -21,11 +21,14 @@ from gui._qt_compat import (
     QApplication,
     QCheckBox,
     QColor,
+    QComboBox,
     QDialog,
     QDialogButtonBox,
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QThread,
     QMessageBox,
     QPalette,
     QPushButton,
@@ -93,6 +96,41 @@ def _log(message):
         write_log("[settings] %s" % message)
     except Exception:
         pass
+
+
+class _UpdateCheckThread(QThread):
+    """后台执行一次「检查更新」，结果经信号回主线程。
+
+    为什么必须走线程：``check_for_update`` 内有网络请求（默认超时数十秒），
+    在主线程调用会让整个设置页卡死。该函数本身**绝不抛异常**（失败以
+    ``UpdateInfo.error`` 形式返回），所以这里只需把结果 emit 出去。
+    """
+
+    done = pyqtSignal(object)
+
+    def __init__(self, current_version: str, channel: str, proxy: str,
+                 parent=None):
+        super().__init__(parent)
+        self._current = current_version
+        self._channel = channel
+        self._proxy = proxy
+
+    def run(self) -> None:  # noqa: D401 - 线程入口
+        info = None
+        try:
+            from utils.auto_update import check_for_update
+            info = check_for_update(
+                self._current, self._channel, proxy=self._proxy)
+        except Exception as exc:  # noqa: BLE001 - 兜底，绝不崩线程
+            class _Err:
+                error = "检查更新异常：%r" % (exc,)
+                available = False
+                current_version = self._current
+                latest_version = ""
+                latest_full_version = ""
+                download_url = ""
+            info = _Err()
+        self.done.emit(info)
 
 
 class SettingsDialog(QDialog):
@@ -251,6 +289,7 @@ class SettingsDialog(QDialog):
         self.tabs = QTabWidget(self)
         self.tabs.addTab(self._build_general_tab(), "通用")
         self.tabs.addTab(self._build_system_tab(), "系统")
+        self.tabs.addTab(self._build_update_tab(), "更新")
         self.tabs.addTab(self._build_about_tab(), "关于")
         root.addWidget(self.tabs, 1)
 
@@ -673,6 +712,159 @@ class SettingsDialog(QDialog):
                 "无法自动打开设置页面，请手动进入：\n"
                 "设置 > 应用 > 默认应用 > Lake View")
 
+    # ── 更新页 ───────────────────────────────────────────────────
+
+    def _build_update_tab(self) -> QWidget:
+        """更新页：通道 / 代理服务器 / 代理认证 / 立即检查。"""
+        from utils.version import VERSION
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+
+        scroll = QScrollArea(page)
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        container = QWidget(scroll)
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(18, 18, 18, 18)
+        container_layout.setSpacing(10)
+        container_layout.setSizeConstraint(
+            QVBoxLayout.SizeConstraint.SetMinimumSize)
+
+        # ① 版本
+        title, group = self._make_section("当前版本", container)
+        ver = QLabel("Lake View %s" % VERSION, group)
+        ver.setStyleSheet("QLabel{font-size:15px;font-weight:600;}")
+        QVBoxLayout(group).addWidget(ver)
+        container_layout.addWidget(title)
+        container_layout.addWidget(group)
+
+        # ② 更新通道
+        title, group = self._make_section("更新通道", container)
+        g_layout = QVBoxLayout(group)
+        g_layout.setContentsMargins(0, 0, 0, 0)
+        g_layout.setSpacing(4)
+        self.update_channel_combo = QComboBox(group)
+        self.update_channel_combo.addItem("正式版（Release）", "release")
+        self.update_channel_combo.addItem("测试版（Beta）", "beta")
+        idx = 1 if self.config.is_update_channel() == "beta" else 0
+        self.update_channel_combo.setCurrentIndex(idx)
+        g_layout.addWidget(self.update_channel_combo)
+        ch_hint = QLabel(
+            "正式版经过完整验证；测试版包含新功能与修复，可能存在未知问题。",
+            group)
+        ch_hint.setWordWrap(True)
+        ch_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        g_layout.addWidget(ch_hint)
+        container_layout.addWidget(title)
+        container_layout.addWidget(group)
+
+        # ③ 代理服务器
+        title, group = self._make_section("代理服务器", container)
+        p_layout = QVBoxLayout(group)
+        p_layout.setContentsMargins(0, 0, 0, 0)
+        p_layout.setSpacing(6)
+        self.update_proxy_edit = QLineEdit(group)
+        self.update_proxy_edit.setPlaceholderText(
+            "http://127.0.0.1:7890（留空则跟随系统代理）")
+        self.update_proxy_edit.setText(self.config.get_update_proxy())
+        p_layout.addWidget(self.update_proxy_edit)
+
+        auth_row = QHBoxLayout()
+        auth_row.setSpacing(6)
+        self.update_proxy_user_edit = QLineEdit(group)
+        self.update_proxy_user_edit.setPlaceholderText("用户名（可选）")
+        self.update_proxy_user_edit.setText(self.config.get_update_proxy_user())
+        self.update_proxy_pass_edit = QLineEdit(group)
+        self.update_proxy_pass_edit.setPlaceholderText("密码（可选）")
+        self.update_proxy_pass_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.update_proxy_pass_edit.setText(
+            self.config.get_update_proxy_password())
+        auth_row.addWidget(self.update_proxy_user_edit, 1)
+        auth_row.addWidget(self.update_proxy_pass_edit, 1)
+        p_layout.addLayout(auth_row)
+
+        proxy_hint = QLabel(
+            "仅支持 HTTP / HTTPS 代理（不支持 SOCKS）。"
+            "若代理地址里已写成 user:pass@host:port，上面的用户名密码留空即可，"
+            "程序不会再叠加认证。", group)
+        proxy_hint.setWordWrap(True)
+        proxy_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        p_layout.addWidget(proxy_hint)
+        container_layout.addWidget(title)
+        container_layout.addWidget(group)
+
+        # ④ 检查更新
+        title, group = self._make_section("检查更新", container)
+        c_layout = QVBoxLayout(group)
+        c_layout.setContentsMargins(0, 0, 0, 0)
+        c_layout.setSpacing(6)
+        self.update_check_btn = QPushButton("立即检查更新", group)
+        self.update_check_btn.clicked.connect(self._on_check_update_clicked)
+        c_layout.addWidget(self.update_check_btn)
+        self.update_status_label = QLabel("尚未检查", group)
+        self.update_status_label.setWordWrap(True)
+        self.update_status_label.setStyleSheet(
+            "QLabel{color:#555555;font-size:12px;}")
+        c_layout.addWidget(self.update_status_label)
+        upd_hint = QLabel(
+            "更新采用**差异化下载**：只下载与本地不一致的文件（按 sha256 比对），"
+            "而不是重下整个安装包。新版本会在程序退出时由独立更新器替换文件。",
+            group)
+        upd_hint.setWordWrap(True)
+        upd_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        c_layout.addWidget(upd_hint)
+        container_layout.addWidget(title)
+        container_layout.addWidget(group)
+        container_layout.addStretch(1)
+
+        scroll.setWidget(container)
+        layout.addWidget(scroll)
+        return page
+
+    def _on_check_update_clicked(self) -> None:
+        """后台检查更新（绝不阻塞 UI，也绝不真联网失败时抛异常）。"""
+        from utils.version import VERSION
+        channel = self.update_channel_combo.currentData() or "release"
+        proxy = self.config.build_update_proxy_url()
+        self.update_status_label.setText("正在检查…")
+        self.update_check_btn.setEnabled(False)
+        self._update_thread = _UpdateCheckThread(VERSION, channel, proxy, self)
+        self._update_thread.done.connect(self._on_update_checked)
+        self._update_thread.start()
+
+    def _on_update_checked(self, info) -> None:
+        """检查结果回到主线程后更新状态文案。"""
+        self.update_check_btn.setEnabled(True)
+        try:
+            if getattr(info, "error", ""):
+                self.update_status_label.setText("检查失败：%s" % info.error)
+            elif getattr(info, "available", False):
+                self.update_status_label.setText(
+                    "发现新版本 %s（当前 %s）\n发布页：%s" % (
+                        getattr(info, "latest_full_version", "")
+                        or getattr(info, "latest_version", ""),
+                        getattr(info, "current_version", ""),
+                        getattr(info, "download_url", "") or "—"))
+            else:
+                self.update_status_label.setText(
+                    "已是最新版本（%s）" % getattr(info, "current_version", ""))
+        except Exception as exc:  # noqa: BLE001
+            self.update_status_label.setText("检查结果解析失败：%r" % (exc,))
+
+    def _apply_update_settings(self) -> None:
+        """把更新页的通道 / 代理 / 认证写入配置。"""
+        try:
+            self.config.set_update_channel(
+                self.update_channel_combo.currentData() or "release")
+            self.config.set_update_proxy(self.update_proxy_edit.text())
+            self.config.set_update_proxy_user(
+                self.update_proxy_user_edit.text())
+            self.config.set_update_proxy_password(
+                self.update_proxy_pass_edit.text())
+        except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+            _log("保存更新设置失败: %r" % (exc,))
+
     def _build_about_tab(self) -> QWidget:
         page = QWidget(self)
         layout = QVBoxLayout(page)
@@ -742,6 +934,7 @@ class SettingsDialog(QDialog):
         self._apply_association_settings()
         self._apply_gpu_setting()
         self._apply_blur_settings()
+        self._apply_update_settings()
         if self._apply_button is not None:
             self._apply_button.setEnabled(False)
 
