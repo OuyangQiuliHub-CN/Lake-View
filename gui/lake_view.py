@@ -27,7 +27,8 @@ from gui._qt_compat import (
 from gui._qt_compat import (
     QIcon, QKeySequence, QPixmap, QFont, QColor, QAction, QPainter, QImage,
     QImageReader, QLinearGradient, QRect, QByteArray, QPen,
-    QMouseEvent, QWheelEvent, QPalette, QPointF
+    QMouseEvent, QWheelEvent, QPalette, QPointF,
+    QGuiApplication,  # 窗口默认尺寸按屏幕可用区域自适应时用
 )
 
 from gui._qt_compat import set_high_dpi
@@ -695,11 +696,40 @@ class LakeViewViewer(QMainWindow):
         # 设置窗口基本属性
         self.setWindowTitle("Lake View")
         
-        # 设置固定大小
-        # 默认窗口尺寸（2026-12-12 用户反馈偏小 → 1280x860，最小 940x700）：
-        # 阅读器的主视图区越大越好；小屏时会由 Qt 自动收缩到屏幕可用区域。
-        self.resize(1280, 860)
-        self.setMinimumSize(940, 700)
+        # ── 初始窗口尺寸（依据 Qt 官方 High DPI 文档 + 窗口几何规范）──────
+        # 1) Qt 6 默认 **Per-Monitor DPI Awareness V2**，会按系统缩放自动把逻辑
+        #    像素换算成设备像素（本机 125% → DPR 1.25）。所以**代码里一律用
+        #    逻辑像素**，绝不能自己再乘 devicePixelRatio，否则会双重缩放。
+        # 2) 尺寸取「设计值」与「屏幕可用区域」的**较小者**。
+        #    QScreen.availableGeometry() 已扣除任务栏等系统保留区，是官方
+        #    推荐的可视区域来源（不要用 geometry() 或物理分辨率）。
+        # 3) ⚠️ **最小尺寸同样不得超出可用区域**：官方窗口几何规范明确
+        #    「不能继续用超过可用区的旧最小值撑大窗口」。本机可用区仅
+        #    1536x816，旧的 min 940x700 配上设计高 860 会把窗口顶出屏幕，
+        #    表现就是「窗口缩放有问题」。
+        # 4) 不用 88% 这类比例魔法：按设计值铺开，只有放不下时才收敛。
+        _DESIGN_W, _DESIGN_H = 1280, 860
+        _MIN_W, _MIN_H = 900, 640
+        # resize() 设的是**客户区**尺寸，实际外框还要加上标题栏与边框，
+        # 因此可用区要留一点余量，否则窗口会紧贴任务栏边缘被裁。
+        _FRAME = 24
+        _avail = None
+        try:
+            _scr = QGuiApplication.primaryScreen()
+            if _scr is not None:
+                _avail = _scr.availableGeometry()
+        except Exception:  # noqa: BLE001 - 取不到就退回设计值
+            _avail = None
+        if _avail is not None and _avail.width() > 0 and _avail.height() > 0:
+            _aw, _ah = _avail.width(), _avail.height()
+            _usable_w, _usable_h = max(320, _aw - _FRAME), max(240, _ah - _FRAME)
+            _min_w, _min_h = min(_MIN_W, _usable_w), min(_MIN_H, _usable_h)
+            self.setMinimumSize(_min_w, _min_h)
+            self.resize(max(_min_w, min(_DESIGN_W, _usable_w)),
+                        max(_min_h, min(_DESIGN_H, _usable_h)))
+        else:
+            self.setMinimumSize(_MIN_W, _MIN_H)
+            self.resize(_DESIGN_W, _DESIGN_H)
         
         # 设置窗口图标
         self._setup_app_icon()
@@ -3381,13 +3411,33 @@ class LakeViewViewer(QMainWindow):
                 重绘/还原，不是我们主动 show，此时不重复挂 DWM。
         """
         super().showEvent(event)
+        # 首次显示时把窗口居中到**屏幕可用区**（不是整屏）：
+        # Qt 默认按整屏几何放置，而任务栏占据可用区底部，导致窗口视觉偏下
+        # （2026-12-12 真机反馈「位置偏下」）。可用区已扣除任务栏，
+        # 以它居中才会看起来在正中。只做一次，之后尊重用户拖动。
+        if not getattr(self, "_initial_centered", False):
+            self._initial_centered = True
+            try:
+                _scr = QGuiApplication.primaryScreen()
+                if _scr is not None:
+                    _avail = _scr.availableGeometry()
+                    _fg = self.frameGeometry()
+                    _fg.moveCenter(_avail.center())
+                    # 略微上移：视觉重心在上方更舒服（且避开任务栏视觉重量）
+                    _top = max(_avail.top(), _fg.top() - int(_avail.height() * 0.03))
+                    self.move(_fg.left(), _top)
+            except Exception as _exc:  # noqa: BLE001 - 定位失败不影响启动
+                print("[ui] 窗口居中失败: %r" % (_exc,))
         if event.spontaneous():
             return
         # PySide6：不申请 alpha 表面（材质 DWM 调用不可靠），背景由样式绘制；
         # 若样式不绘制背景就会整窗纯黑 —— 这里显式铺一层不透明底色兜底。
         try:
             from utils.qt_binding import IS_PYSIDE6
-            if IS_PYSIDE6 and not getattr(self, "_opaque_bg_applied", False):
+            # 只在「材质没挂上」时才铺不透明底色 —— 材质生效时铺底色会把
+            # 磨砂效果整片盖住（用户看到的就是纯白/纯灰，等于没有云母）。
+            if (IS_PYSIDE6 and not getattr(self, "_gpu_mica_active", False)
+                    and not getattr(self, "_opaque_bg_applied", False)):
                 self._opaque_bg_applied = True
                 from gui._qt_compat import QColor as _QC, QPalette as _QP
                 _light = _QC(0xF3, 0xF3, 0xF3)
@@ -3399,6 +3449,25 @@ class LakeViewViewer(QMainWindow):
                     _pal.setColor(_QP.ColorRole.Base, _QC(0xFF, 0xFF, 0xFF))
                     _w.setPalette(_pal)
                     _w.setAutoFillBackground(True)
+                # ⚠️ 光设窗口/central 底色还不够：本环境 baseStyle 是 QCommonStyle
+                #    （抽象基类），它**不绘制 QMenuBar / QTabBar 的背景** → 顶部
+                #    菜单栏与标签栏空白处直接透出桌面（真机截图确认）。
+                #    这里用**控件级** QSS 只补这几个区域的底色与交互反馈；
+                #    绝不挂 app 级样式表（那会让全部控件偏离原生观感，且会洗白
+                #    滚动条与勾选框）。选择器限死 QMenuBar / QTabBar / QPushButton。
+                self.setStyleSheet("""
+                QMenuBar { background-color: #F3F3F3; }
+                QMenuBar::item { padding: 4px 10px; border-radius: 4px; background: transparent; }
+                QMenuBar::item:selected { background-color: #E3E7ED; }
+                QMenuBar::item:pressed { background-color: #D5DAE3; }
+                QTabBar { background-color: #F3F3F3; }
+                QTabBar::tab { background-color: #F3F3F3; padding: 5px 12px; }
+                QTabBar::tab:hover { background-color: #E8ECF2; }
+                QTabBar::tab:selected { background-color: #FFFFFF; }
+                QPushButton { padding: 4px 14px; border-radius: 4px; }
+                QPushButton:hover { background-color: #E3E7ED; }
+                QPushButton:pressed { background-color: #D5DAE3; }
+                """)
         except Exception as _exc:  # noqa: BLE001 - 兜底失败不影响启动
             print("[gpu] 铺不透明底色失败: %r" % (_exc,))
         if not getattr(self, "_mica_surface_prepared", False):
@@ -3898,17 +3967,6 @@ class LakeViewViewer(QMainWindow):
                 return False
         except Exception:  # noqa: BLE001 - 读配置失败按关闭处理
             return False
-        # ⚠️ PySide6 下**不预置 alpha 表面**：真机实测 DWM 材质调用返回
-        #    0x80070057（E_INVALIDARG）挂不上，而 alpha 表面已申请 → 窗口背景
-        #    没有任何绘制，整片呈**纯黑**（用户看到"图片没有渲染"，其实图已
-        #    画出、是背景黑掉了）。宁可退回不透明背景，也要保证观感正常。
-        #    待 DWM 调用在 PySide6 下修好后再放开。
-        try:
-            from utils.qt_binding import IS_PYSIDE6
-            if IS_PYSIDE6:
-                return False
-        except Exception:  # noqa: BLE001 - 判定失败则按原逻辑继续
-            pass
         if getattr(self, "_slideshow_mode", False):
             return False
         try:

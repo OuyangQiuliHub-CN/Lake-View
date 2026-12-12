@@ -444,6 +444,19 @@ class MicaBackdrop:
                     WIN11_MIN_BUILD, build or "未知")
                 return False
 
+            # ① **必须最先**扩展 DWM 帧：让 DWM 接管整个客户区。
+            #    ⚠️ 顺序错了材质就不画（2026-12-12 真机实测）：
+            #       先 DwmSetWindowAttribute(38, 3) 再 extend_frame 时，
+            #       两个调用**都返回 hr=0**、readback 也读到 3，但画面上
+            #       完全没有模糊 —— 只有 alpha 透明（能看清后面的文字）。
+            #       改成先 extend_frame 再设 38，立刻出现磨砂玻璃质感。
+            #    微软的 SystemBackdrop 示例也是先 ExtendFrame 再设属性。
+            if not self._extend_frame(handle, negative=True):
+                self._remove_quietly(handle)
+                if not self.last_error:
+                    self.last_error = "扩展 DWM 帧失败"
+                return False
+
             backdrop_set = False
             # None = 沿用本实例上一次的材质类型（首次默认 Mica=2）
             backdrop_type = (self._backdrop if backdrop is None
@@ -475,11 +488,6 @@ class MicaBackdrop:
                                       dark_value, ctypes.sizeof(ctypes.c_int)):
                     self._remove_quietly(handle)
                     return False
-
-            # ④ 扩展 DWM 帧：不做这步云母不会透出
-            if not self._extend_frame(handle, negative=True):
-                self._remove_quietly(handle)
-                return False
 
             self._applied = True
             self._hwnd = handle
