@@ -14,6 +14,11 @@
 *.rs    text eol=lf
 *.qss   text eol=lf
 
+# 安装包向导展示用的文本资源（使用条款 / 自述文件）：必须是 CRLF + UTF-8 BOM，
+# Windows 记事本与 Inno Setup 的 LicenseFile/InfoBeforeFile 都按此读取。
+# ⚠️ 必须放在上面 `*.txt text eol=lf` 之后才能覆盖它（gitattributes 后者优先）。
+setup/_assets/*.txt  -text  eol=crlf
+
 # Inno Setup 脚本：Windows 工具链按 CRLF 读取更稳
 *.iss   text eol=crlf
 *.bat   text eol=crlf
