@@ -3480,6 +3480,18 @@ class LakeViewViewer(QMainWindow):
             return          # 正在做表面重建（hide→show），由调用方显式挂载
         if self._apply_mica_after_show():
             self._gpu_mica_active = True
+            # ⚠️ 材质刚挂上 → 必须**补应用一次视图透明**。
+            #    带文件启动时 `_display_document` 早于 showEvent 执行，那时
+            #    `_gpu_mica_active` 仍是 False，_apply_view_blur_transparent
+            #    的守卫会把它强制成不透明；若不在这里补一次，用户看到的
+            #    永远是实心灰背景（2026-12-12 截图为证）。
+            try:
+                self._apply_view_blur_transparent(
+                    bool(self.view_blur_action.isChecked())
+                    if getattr(self, "view_blur_action", None) is not None
+                    else bool(self.config.is_view_blur_transparent()))
+            except Exception:  # noqa: BLE001 - 不影响启动
+                pass
 
     def closeEvent(self, event):
         """关闭窗口前先退出放映，确保定时器与浮层不残留"""

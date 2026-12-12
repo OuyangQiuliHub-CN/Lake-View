@@ -55,6 +55,29 @@ def find_viewport(renderer: Any) -> Optional[Any]:
     return None
 
 
+_ORIG_BRUSH = {}
+
+
+def _as_graphics_view(viewport: Any):
+    """从视口向上找最近的 QGraphicsView；没有则返回 None。
+
+    ``QAbstractScrollArea.viewport()`` 的父控件就是那个滚动区（PDF 视图里
+    是 QGraphicsView），因此向上走一层即可，但保留循环以防包装层。
+    """
+    try:
+        from gui._qt_compat import QGraphicsView
+    except Exception:  # noqa: BLE001
+        return None
+    w = viewport
+    for _ in range(4):
+        if w is None:
+            return None
+        if isinstance(w, QGraphicsView):
+            return w
+        w = w.parentWidget()
+    return None
+
+
 def set_viewport_transparent(viewport: Any, enabled: bool) -> bool:
     """设置视口背景是否透明。
 
@@ -80,6 +103,17 @@ def set_viewport_transparent(viewport: Any, enabled: bool) -> bool:
             viewport.setAutoFillBackground(False)
             viewport.setAttribute(
                 Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            # ⚠️ QGraphicsView 用 **backgroundBrush** 画背景，它的优先级高于
+            #    palette —— 只改 palette 完全无效。PDF 视图里
+            #    gui/pdf_renderer.py 设了 setBackgroundBrush(#B4B4B4)，
+            #    所以页面四周永远是实心灰，材质透不出来
+            #    （2026-12-12 用户反馈「背景没有透明」，截图确认就是这层灰）。
+            #    这里把背景刷改成 NoBrush 才能真正透明；恢复时还原原始 brush。
+            _view = _as_graphics_view(viewport)
+            if _view is not None:
+                if id(_view) not in _ORIG_BRUSH:
+                    _ORIG_BRUSH[id(_view)] = _view.backgroundBrush()
+                _view.setBackgroundBrush(Qt.BrushStyle.NoBrush)
         else:
             # 恢复不透明：
             # ⚠️ **绝不能** `setPalette(QPalette())` —— 默认构造的 QPalette
@@ -89,6 +123,11 @@ def set_viewport_transparent(viewport: Any, enabled: bool) -> bool:
             viewport.setAttribute(
                 Qt.WidgetAttribute.WA_TranslucentBackground, False)
             viewport.setAutoFillBackground(True)
+            _view = _as_graphics_view(viewport)
+            if _view is not None:
+                _orig = _ORIG_BRUSH.pop(id(_view), None)
+                if _orig is not None:
+                    _view.setBackgroundBrush(_orig)
             palette = None
             try:
                 from gui._qt_compat import QApplication
