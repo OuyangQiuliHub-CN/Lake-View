@@ -16,7 +16,8 @@ HTML 查看不显示左侧页码栏（无离散页码），主窗口会在 _upda
 
 import os
 
-from PyQt6.QtCore import QUrl
+from utils.qt_binding import qt_core as _qbc
+QUrl = _qbc.QUrl
 
 from gui._qt_compat import QWidget, QVBoxLayout, pyqtSignal
 
@@ -46,8 +47,11 @@ class HTMLRenderer(QWidget):
 
     def _build_view(self):
         """懒导入并构造 WebEngine 视图（仅打开 HTML 时才会执行到）。"""
-        from PyQt6.QtWebEngineWidgets import QWebEngineView
-        from PyQt6.QtWebEngineCore import QWebEngineProfile
+        from utils.qt_binding import qt_module as _qt_module
+        _wew = _qt_module("WebEngineWidgets")
+        _wec = _qt_module("WebEngineCore")
+        QWebEngineView = _wew.QWebEngineView
+        QWebEngineProfile = _wec.QWebEngineProfile
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         self._view = QWebEngineView(self)

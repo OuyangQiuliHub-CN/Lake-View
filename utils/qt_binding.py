@@ -240,3 +240,23 @@ qt_core = _ModuleProxy("Core")
 qt_gui = _ModuleProxy("Gui")
 qt_widgets = _ModuleProxy("Widgets")
 qt_network = _ModuleProxy("Network")
+
+
+def qt_module(suffix: str):
+    """按当前绑定导入任意 Qt 子模块（用于**惰性导入**的重型模块）。
+
+    典型场景：WebEngine / Multimedia 这类大模块不应在启动时就拖进来（普通
+    PDF 查看用不到它们），业务代码里是「用到时才 import」。迁移后不能写死
+    ``PyQt6``，统一走这里：
+
+        from utils.qt_binding import qt_module
+        QWebEngineView = qt_module("WebEngineWidgets").QWebEngineView
+
+    Args:
+        suffix: 子模块后缀，如 ``"WebEngineWidgets"`` / ``"Multimedia"`` /
+            ``"OpenGLWidgets"``。
+
+    Returns:
+        模块对象；该绑定下不可用时返回 None（调用方需自行兜底）。
+    """
+    return _module(suffix)

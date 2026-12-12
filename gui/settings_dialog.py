@@ -42,13 +42,13 @@ from utils import file_association
 from utils.config import AppConfig
 from utils.version import VERSION_STRING
 
-# 打开「Windows 设置 > 默认应用」中本程序的开关页（M 版 PyQt6，保留 PyQt5 回退）
-try:
-    from PyQt6.QtCore import QUrl
-    from PyQt6.QtGui import QDesktopServices
-except ImportError:  # pragma: no cover - PyQt5 兜底
-    from PyQt5.QtCore import QUrl
-    from PyQt5.QtGui import QDesktopServices
+# 打开「Windows 设置 > 默认应用」中本程序的开关页。
+# 绑定由 utils.qt_binding 统一选定；QUrl 在 QtCore、QDesktopServices 在 QtGui
+# （实测 PySide6 与 PyQt6 的模块归属完全一致）。
+from utils.qt_binding import qt_core as _qbc, qt_gui as _qbg
+
+QUrl = _qbc.QUrl
+QDesktopServices = _qbg.QDesktopServices
 
 # Qt6 把标准按钮 / 消息框按钮收进子枚举；Qt5 挂在类顶层，统一取一次。
 try:
@@ -650,10 +650,15 @@ class SettingsDialog(QDialog):
             pass
 
     def _is_alive(self) -> bool:
-        """对话框的 C++ 对象是否仍然存在（销毁后禁止再碰控件）。"""
+        """对话框的 C++ 对象是否仍然存在（销毁后禁止再碰控件）。
+
+        ⚠️ 这处曾是**独立于 utils.qt_safe 的 sip 直连**，迁移到 PySide6 时
+        必须单独改：PySide6 的对应物是 ``shiboken6.isValid``，且语义相反
+        （返回「有效」而非「已删除」）。统一交给 utils.qt_binding 处理。
+        """
         try:
-            from PyQt6 import sip
-            return not sip.isdeleted(self)
+            from utils.qt_binding import is_deleted
+            return not is_deleted(self)
         except Exception:
             pass
         try:

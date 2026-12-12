@@ -20,24 +20,40 @@ import tempfile
 
 import pymupdf as fitz  # PyMuPDF：仅用于把 PDF 页渲染成位图
 
-try:  # PyQt6 / PyQt5 双兼容
-    from PyQt6.QtWidgets import (
-        QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-        QLabel, QComboBox, QSpinBox, QLineEdit, QPushButton,
-        QRadioButton, QButtonGroup, QGroupBox, QScrollArea, QMessageBox,
-    )
-    from PyQt6.QtGui import QPainter, QImage, QPixmap, QPageSize, QTransform, QPageLayout
-    from PyQt6.QtCore import Qt, QPoint, QRect
-    from PyQt6.QtPrintSupport import QPrinter, QPrinterInfo
-except ImportError:  # PyQt5
-    from PyQt5.QtWidgets import (
-        QDialog, QWidget, QVBoxLayout, QHBoxLayout, QFormLayout,
-        QLabel, QComboBox, QSpinBox, QLineEdit, QPushButton,
-        QRadioButton, QButtonGroup, QGroupBox, QScrollArea, QMessageBox,
-    )
-    from PyQt5.QtGui import QPainter, QImage, QPixmap, QPageSize, QTransform, QPageLayout
-    from PyQt5.QtCore import Qt, QPoint, QRect
-    from PyQt5.QtPrintSupport import QPrinter, QPrinterInfo
+# 绑定统一由 utils.qt_binding 选定（PySide6 优先 → PyQt6 → PyQt5）。
+# Widgets / Core 的名字已由 gui._qt_compat 星号导入，这里直接转出；
+# 只有 QtGui 的绘图类与 QtPrintSupport 需要单独取（打印对话框专属）。
+from gui._qt_compat import (  # noqa: F401
+    QButtonGroup,
+    QComboBox,
+    QDialog,
+    QFormLayout,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QRadioButton,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+    Qt,
+    QPoint,
+    QRect,
+)
+from utils.qt_binding import qt_gui as _qg, qt_module as _qtmodule
+
+QPainter = _qg.QPainter
+QImage = _qg.QImage
+QPixmap = _qg.QPixmap
+QPageSize = _qg.QPageSize
+QTransform = _qg.QTransform
+QPageLayout = _qg.QPageLayout
+_qps = _qtmodule("PrintSupport")
+QPrinter = _qps.QPrinter
+QPrinterInfo = _qps.QPrinterInfo
 
 try:
     from utils.config import AppConfig

@@ -32,7 +32,8 @@ from gui._qt_compat import (
 
 from gui._qt_compat import set_high_dpi
 from gui._qt_compat import event_type_value, window_state_flag
-from PyQt6.QtCore import QObject
+from utils.qt_binding import qt_core as _qbind_core
+QObject = _qbind_core.QObject
 
 # Qt 延迟回调守卫（防 "wrapped C/C++ object ... has been deleted"）。
 # 不可导入时退化为下方的最小兜底实现，保证调用点无需到处写 None 判断。
@@ -74,7 +75,8 @@ except Exception:  # pragma: no cover - 仅在 utils 缺失的裁剪环境下触
 # GPU 加速用的 OpenGL 视口：Qt6 把 QOpenGLWidget 移到 QtOpenGLWidgets 模块，
 # Qt5 仍在 QtWidgets。两者都取不到时置 None，GPU 加速会安全降级为 CPU 路径。
 try:
-    from PyQt6.QtOpenGLWidgets import QOpenGLWidget as _GLViewport  # noqa: N814
+    from utils.qt_binding import qt_module as _qt_module  # noqa: N814
+    _GLViewport = _qt_module("OpenGLWidgets").QOpenGLWidget  # noqa: N814
 except ImportError:  # pragma: no cover - PyQt5 兜底
     try:
         from PyQt5.QtWidgets import QOpenGLWidget as _GLViewport  # noqa: N814
@@ -5405,15 +5407,34 @@ def _show_os_compat_hint(message, parent=None):
 
 
 def _chinese_translations_dir():
-    """定位 PyQt6 的 translations 目录（frozen / 开发环境均适用）。"""
+    """定位当前 Qt 绑定的 translations 目录（frozen / 开发环境均适用）。
+
+    ⚠️ **两个绑定的目录层级不同**（这是迁移里最容易漏的一处，漏改会导致
+    原生对话框（QFileDialog / QMessageBox 按钮）不回中文）：
+
+        * PyQt6  ：``PyQt6/Qt6/translations``
+        * PySide6: **``PySide6/translations``** ← 没有中间的 ``Qt6`` 一层
+    """
+    try:
+        from utils.qt_binding import BACKEND as _BACKEND
+    except Exception:
+        return None
+    if _BACKEND == "pyside6":
+        rel = ("PySide6", "translations")
+        dev_rel = ("translations",)
+    else:
+        rel = ("PyQt6", "Qt6", "translations")
+        dev_rel = ("Qt6", "translations")
     if getattr(sys, "frozen", False):
         base = os.path.dirname(sys.executable)
-        cand = os.path.join(base, "_internal", "PyQt6", "Qt6", "translations")
+        cand = os.path.join(base, "_internal", *rel)
     else:
         try:
-            import PyQt6
-            base = os.path.dirname(PyQt6.__file__)
-            cand = os.path.join(base, "Qt6", "translations")
+            import importlib
+            pkg = importlib.import_module("PySide6" if _BACKEND == "pyside6"
+                                          else "PyQt6")
+            base = os.path.dirname(pkg.__file__)
+            cand = os.path.join(base, *dev_rel)
         except Exception:
             return None
     return cand if os.path.isdir(cand) else None
@@ -5431,7 +5452,9 @@ def _install_chinese_qt_translations(app):
     """
     global _ZH_TRANSLATORS
     try:
-        from PyQt6.QtCore import QTranslator, QLocale
+        from utils.qt_binding import qt_core as _qbc
+        QTranslator = _qbc.QTranslator
+        QLocale = _qbc.QLocale
         QLocale.setDefault(QLocale(QLocale.Language.Chinese,
                                    QLocale.Country.China))
         td = _chinese_translations_dir()
@@ -5473,7 +5496,8 @@ def run_viewer(filepath="", slideshow_mode=False, start_page=0,
         # 程序仅支持简体中文 / 繁体中文：在创建 QApplication 前强制进程默认区域为
         # 简体中文（zh_CN），使 Qt 本地化资源走中文、非中文语言不被加载/支持。
         try:
-            from PyQt6.QtCore import QLocale
+            from utils.qt_binding import qt_core as _qbc2
+            QLocale = _qbc2.QLocale
             QLocale.setDefault(QLocale(QLocale.Language.Chinese,
                                        QLocale.Country.China))
         except Exception:
@@ -5486,7 +5510,7 @@ def run_viewer(filepath="", slideshow_mode=False, start_page=0,
         # set before a QCoreApplication instance is created"。为保留懒导入优势，
         # 提前设置 AA_ShareOpenGLContexts，使后续再导入 WebEngine 也能成功。
         try:
-            from PyQt6.QtCore import Qt as _QtCore
+            from utils.qt_binding import qt_core as _QtCore
             _share = getattr(_QtCore.ApplicationAttribute,
                             "AA_ShareOpenGLContexts", None)
             if _share is None:
@@ -5757,7 +5781,8 @@ def _install_orientation_watch(window):
         screen = None
     if screen is None:
         try:
-            from PyQt6.QtGui import QGuiApplication
+            from utils.qt_binding import qt_gui as _qbg
+            QGuiApplication = _qbg.QGuiApplication
             screen = QGuiApplication.primaryScreen()
         except Exception:
             screen = None
@@ -5866,7 +5891,8 @@ def _screen_is_portrait(window):
         screen = None
     if screen is None:
         try:
-            from PyQt6.QtGui import QGuiApplication
+            from utils.qt_binding import qt_gui as _qbg
+            QGuiApplication = _qbg.QGuiApplication
             screen = QGuiApplication.primaryScreen()
         except Exception:
             screen = None

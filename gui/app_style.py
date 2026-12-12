@@ -36,10 +36,14 @@ from __future__ import annotations
 
 from gui._qt_compat import QT_VERSION
 
-if QT_VERSION == 5:  # pragma: no cover - C 版冻结，仅为双兼容保留
-    from PyQt5.QtWidgets import QProxyStyle, QStyle, QStyleFactory
-else:
-    from PyQt6.QtWidgets import QProxyStyle, QStyle, QStyleFactory
+# 绑定由 utils.qt_binding 统一选定（PySide6 优先 → PyQt6 → PyQt5），
+# 这里不再写死任何绑定名：三个绑定的 QProxyStyle/QStyle/QStyleFactory
+# 都在同一个子模块里，取法完全一致。
+from utils.qt_binding import qt_widgets as _qw
+
+QProxyStyle = _qw.QProxyStyle
+QStyle = _qw.QStyle
+QStyleFactory = _qw.QStyleFactory
 
 __all__ = [
     "FUSION_STYLE_NAME",

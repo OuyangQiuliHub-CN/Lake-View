@@ -205,7 +205,9 @@ def _touch_state_enum(member):
     """跨版本取触点的状态枚举值（Qt6: ``QEventPoint.State.*`` / Qt5: ``Qt.TouchPoint*``）。"""
     if _QT6:
         try:
-            from PyQt6.QtGui import QEventPoint  # noqa: F401 - 仅用于取枚举
+            # 走绑定层取（PySide6 下 QEventPoint 同样在 QtGui）
+            from utils.qt_binding import qt_gui as _qbg
+            QEventPoint = _qbg.QEventPoint  # noqa: F401 - 仅用于取枚举
         except Exception:
             QEventPoint = globals().get("QEventPoint")
         if QEventPoint is not None:

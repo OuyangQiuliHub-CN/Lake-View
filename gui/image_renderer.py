@@ -33,7 +33,8 @@ except Exception:  # pragma: no cover
 # GL 视口工厂：Qt6 里 QOpenGLWidget 搬到 QtOpenGLWidgets 模块（Qt5 仍在 QtWidgets）。
 # 导入失败时置 None，`set_gpu_rendering(True)` 会安全地返回 False（保持 CPU 路径）。
 try:  # pragma: no cover - 依赖运行环境
-    from PyQt6.QtOpenGLWidgets import QOpenGLWidget  # type: ignore
+    from utils.qt_binding import qt_module as _qt_module  # type: ignore
+    QOpenGLWidget = _qt_module("OpenGLWidgets").QOpenGLWidget  # type: ignore
 except ImportError:  # pragma: no cover - PyQt5 兜底
     try:
         from PyQt5.QtWidgets import QOpenGLWidget  # type: ignore
@@ -636,8 +637,12 @@ class ImageRenderer(QWidget):
                 self._live_audio = None
                 self._live_widget = None
         try:
-            from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput
-            from PyQt6.QtMultimediaWidgets import QVideoWidget
+            from utils.qt_binding import qt_module as _qt_module
+            _mm = _qt_module("Multimedia")
+            _mmw = _qt_module("MultimediaWidgets")
+            QMediaPlayer = _mm.QMediaPlayer
+            QAudioOutput = _mm.QAudioOutput
+            QVideoWidget = _mmw.QVideoWidget
         except Exception:  # noqa: BLE001 - PyQt5 / 缺插件 / 冻结缺 DLL
             try:
                 from PyQt5.QtMultimedia import QMediaPlayer, QAudioOutput  # type: ignore
