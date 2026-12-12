@@ -131,7 +131,7 @@ class SettingsDialog(QDialog):
         # 复选框指示器等控件。保持系统默认最稳。
         # 异步探测显卡能力（绝不阻塞 UI）；结果经信号回到主线程更新文案。
         self.gpu_caps_ready.connect(self._on_gpu_caps_ready)
-        self._start_gpu_caps_probe()
+        # GPU 加速开关已移除，无需再探测显卡能力（省掉一次工作线程）
 
     # ── 分组（无边框）────────────────────────────────────────
 
@@ -342,13 +342,14 @@ class SettingsDialog(QDialog):
             container_layout.addWidget(title_label)
             container_layout.addWidget(body)
 
-        # 只列出「可注册为默认打开方式」的非图片类型（ASSOCIATION_EXTENSIONS）。
-        # 图片不注册默认打开方式，故不进勾选列表；按分组排版时跳过没有可勾选项
-        # 的分组，避免出现“位图与照片 / 矢量与其他图像”这类空标题。
+        # 列出**全部**扩展名，包含图片类型。
+        # ⚠️ 2026-12-12 修正：此前用 `if ext not in ASSOCIATION_EXTENSIONS:
+        #    continue` 把图片（19 项里的位图/照片/矢量图像）整组过滤掉，
+        #    导致设置页里根本没有图片类型的勾选项 —— 用户反馈「图片查看能力
+        #    没了」正是这个原因。安装器不再抢注册默认关联之后，勾选列表就是
+        #    用户把本程序关联到图片类型的**唯一入口**，必须全部列出。
         by_group: Dict[str, list] = {}
         for ext, desc, group in file_association.EXTENSION_CATALOG:
-            if ext not in file_association.ASSOCIATION_EXTENSIONS:
-                continue
             by_group.setdefault(group, []).append((ext, desc))
         for group in file_association.GROUP_ORDER:
             items = by_group.get(group)
@@ -403,17 +404,18 @@ class SettingsDialog(QDialog):
         layout.setSpacing(6)
         self._section_title = title_label
 
-        self.gpu_check = QCheckBox("启用 GPU 加速", group)
-        # 探测完成前先按配置显示勾选态，但**禁用**，避免用户在未知能力时误开
-        self.gpu_check.setChecked(bool(self.config.is_gpu_acceleration()))
-        self.gpu_check.setEnabled(False)
-        layout.addWidget(self.gpu_check)
-
-        self.gpu_status_label = QLabel("正在检测显卡能力…", group)
-        self.gpu_status_label.setWordWrap(True)
-        self.gpu_status_label.setStyleSheet(
-            "QLabel{color:#666666;font-size:12px;}")
-        layout.addWidget(self.gpu_status_label)
+        # 2026-12-12 用户要求：**移除「启用 GPU 加速」开关**。
+        # 原因：PySide6 下 QOpenGLWidget 视口的屏幕合成不可靠（isValid() 为 True、
+        # grab() 也有内容，但画面纯黑），已在 gui/image_renderer 里禁用 GL 视口，
+        # 统一走 CPU 渲染（看图完全够用）。开关留着只会让用户勾了却没效果。
+        # 这里不再创建复选框与探测文案，仅保留分组标题下的说明文字。
+        note = QLabel(
+            "图片渲染固定使用 CPU 路径（缩放由 Qt 平滑完成）。"
+            "此前基于 OpenGL 视口的 GPU 加速在部分环境下无法正确合成，已移除。",
+            group)
+        note.setWordWrap(True)
+        note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        layout.addWidget(note)
         return title_label, group
 
     def _build_visual_group(self, page: QWidget) -> QWidget:
@@ -603,47 +605,27 @@ class SettingsDialog(QDialog):
             pass
 
     def _apply_gpu_setting(self) -> None:
-        """把「启用 GPU 加速」写入配置并**立即生效**（不重启）。
+        """GPU 加速开关已移除（2026-12-12）——固定关闭，并把主窗口切回 CPU 渲染。
 
-        * 复选框被置灰（显卡不支持 DX11）时一律按关闭处理；
-        * 主窗口应用失败（例如 QOpenGLWidget 创建/替换视口失败）时立即回滚
-          勾选态与配置，避免出现「界面显示已开启、实际仍是 CPU」的假象；
-        * **把本页异步探测到的能力快照一并传下去**：否则主窗口会在主线程再同步
-          探测一次（冷启实测约 169ms，点「应用」会卡一下），而且可能与本页文案
-          所依据的结论不一致。
+        移除理由：PySide6 下 QOpenGLWidget 视口无法可靠合成（isValid() 为 True、
+        grab() 也有内容，但屏幕上是纯黑），已在 gui/image_renderer 禁用 GL 视口。
+        开关留着只会让用户勾了却没效果，故整项去掉。
+
+        这里仍显式写一次 False：老配置文件里可能残留 gpu_acceleration=True，
+        不主动切回会让主窗口继续尝试挂 GL 视口。
         """
         try:
-            desired = bool(self.gpu_check.isChecked()) and \
-                bool(self.gpu_check.isEnabled())
-        except RuntimeError:
-            return
-        try:
-            self.config.set_gpu_acceleration(desired)
+            self.config.set_gpu_acceleration(False)
         except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
             _log("保存 GPU 加速设置失败: %r" % (exc,))
         apply_fn = getattr(self.viewer, "apply_gpu_acceleration", None)
-        if not callable(apply_fn):
-            return
-        actual = False
-        try:
-            caps = getattr(self, "_gpu_caps", None)
-            if caps is not None:
-                try:
-                    actual = bool(apply_fn(desired, caps=caps))
-                except TypeError:
-                    # 老签名 / 测试替身只接受一个参数：退回位置调用
-                    actual = bool(apply_fn(desired))
-            else:
-                actual = bool(apply_fn(desired))
-        except Exception as exc:  # noqa: BLE001
-            _log("应用 GPU 加速失败: %r" % (exc,))
-            actual = False
-        if desired and not actual:
-            self._set_gpu_check_checked(False)
+        if callable(apply_fn):
             try:
-                self.config.set_gpu_acceleration(False)
-            except Exception:
-                pass
+                apply_fn(False)
+            except Exception as exc:  # noqa: BLE001
+                _log("切回 CPU 渲染失败: %r" % (exc,))
+
+
 
     def _apply_blur_settings(self) -> None:
         """把「视觉效果」分组的开关写入配置并让主窗口立即生效（不重启）。
