@@ -272,6 +272,26 @@ def _strip_relaunch_wait(argv=None):
 
 
 def main():
+    # ── 更新器模式（--apply-update <staging_dir>）────────────────────────
+    # 必须最先判定：此模式**不加载 Qt、不进单实例锁、不显示任何窗口**，
+    # 只负责「等待旧进程退出 → 替换文件 → 拉起新版本 → 自身退出」。
+    # 详见 utils/updater.py 的模块说明（为什么不能做不重启的热替换）。
+    try:
+        from utils import updater as _updater
+        _is_update, _staging_dir = _updater.is_apply_update_mode(sys.argv[1:])
+        if _is_update:
+            _flag, _dir, _wait_pid = _updater.parse_apply_update_args(sys.argv[1:])
+            result = _updater.run_apply_update(
+                _dir,
+                app_dir=_updater.default_app_dir(),
+                exe_path=sys.executable,
+                wait_pid=_wait_pid)
+            return 0 if result.get("failed") in (None, []) else 1
+    except SystemExit:
+        raise
+    except Exception as exc:  # noqa: BLE001 - 更新器失败也不能让程序无法启动
+        print("[update] 更新器模式异常: %r" % (exc,))
+
     # 内部参数 --relaunch-wait <pid>（崩溃对话框「重新启动程序」使用）：
     # 必须最先剥离——早于缩略图子进程路由、放映参数与 _parse_file_argument，
     # 否则它会被当成待打开文件并报「文件不存在」（.exe / 无扩展名均不受支持）。
