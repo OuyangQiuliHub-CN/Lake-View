@@ -74,12 +74,11 @@ def set_eco_qos(enabled: bool) -> bool:
 #  说明 EcoQoS 功能其实**从未生效**）。
 # Qt 一定已加载（本模块只被 GUI 启动流程调用），所以这里可以安全导入。
 try:
-    from PyQt6.QtCore import QObject as _EventFilterBase
-except Exception:  # pragma: no cover - PyQt5 兜底
-    try:
-        from PyQt5.QtCore import QObject as _EventFilterBase
-    except Exception:  # pragma: no cover - 无 Qt 时降级为普通对象
-        _EventFilterBase = object
+    # 绑定由 utils.qt_binding 统一选定（PySide6 优先 → PyQt6 → PyQt5）
+    from utils.qt_binding import qt_core as _qc
+    _EventFilterBase = _qc.QObject
+except Exception:  # pragma: no cover - 无 Qt 时降级为普通对象
+    _EventFilterBase = object
 
 
 class IdleEcoController(_EventFilterBase):
@@ -100,14 +99,12 @@ class IdleEcoController(_EventFilterBase):
         self._idle_ms = max(5000, int(idle_ms))
         # 懒加载 Qt，避免 utils 反向依赖 gui 包；非 Windows / 无 Qt 时直接降级。
         try:
-            from PyQt6.QtCore import QTimer, QEvent  # noqa: F401
-            from PyQt6.QtWidgets import QApplication  # noqa: F401
+            from utils.qt_binding import qt_core as _qc, qt_widgets as _qw
+            QTimer = _qc.QTimer
+            QEvent = _qc.QEvent
+            QApplication = _qw.QApplication
         except Exception:
-            try:
-                from PyQt5.QtCore import QTimer, QEvent  # noqa: F401
-                from PyQt5.QtWidgets import QApplication  # noqa: F401
-            except Exception:
-                QTimer = QEvent = None
+            QTimer = QEvent = None
         if QTimer is None or QEvent is None or app is None:
             self._timer = None
             return

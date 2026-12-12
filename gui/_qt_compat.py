@@ -1,31 +1,57 @@
 # -*- coding: utf-8 -*-
 """
-PyQt5 / PyQt6 兼容层。
+Qt 绑定兼容层（PySide6 / PyQt6 / PyQt5）。
 
-Lake View 需要同时兼容两类运行环境：
-  * 现代 Windows（Win10 / Win11）  -> PyQt6（Qt6）
-  * Windows 7                     -> PyQt5（Qt5；Qt6 已放弃 Win7 支持）
+Lake View 需要同时兼容三类运行环境：
+  * 现代 Windows（Win10 / Win11）→ **PySide6**（首选，LGPL-3.0，可与本项目的
+    AGPL-3.0 合法链接；PyQt6 是 GPL-3.0-only，与 PyMuPDF 的 AGPLv3 不兼容），
+    缺失时回退 **PyQt6**（过渡期）
+  * Windows 7 → **PyQt5**（Qt6 已放弃 Win7 支持；C 版冻结分支）
 
-本模块统一导入，业务代码只写 ``from gui._qt_compat import ...``，
-无需关心底层是 PyQt5 还是 PyQt6。优先尝试 PyQt6（现代系统），
-缺失时回退 PyQt5（Windows 7）。
+绑定由 ``utils/qt_binding.py`` 在**进程启动最早期**统一选定（同一进程不能同时
+加载两个绑定），本模块只负责按该选择做**星号导入**并补齐 PyQt 风格的别名，
+业务代码仍然只写 ``from gui._qt_compat import ...``。
 
-构建所用的虚拟环境应只安装其中一个 PyQt：PyInstaller 只会收集
-当前环境中实际存在的那个 Qt，不会把两个 Qt 都打进同一个包。
+⚠️ ``pyqtSignal`` / ``pyqtSlot`` / ``pyqtProperty`` 三个别名**必须**从这里导出：
+   项目里 13 个文件、40+ 处用的是 PyQt 风格名字，靠别名才能一字不改地
+   同时跑在 PySide6 与 PyQt 上（PySide6 里它们叫 ``Signal`` / ``Slot`` /
+   ``Property``）。
+
+构建所用的虚拟环境应只安装其中一个绑定：PyInstaller 只会收集当前环境中
+实际存在的那个 Qt，不会把多个绑定打进同一个包。
 """
 
-_QT6 = False
-try:
+from utils.qt_binding import (  # noqa: F401 - 对外转出，供业务代码统一导入
+    BACKEND,
+    IS_PYSIDE6,
+    IS_PYQT5,
+    IS_PYQT6,
+    Signal,
+    Slot,
+    Property,
+    pyqtProperty,
+    pyqtSignal,
+    pyqtSlot,
+)
+
+if IS_PYSIDE6:
+    from PySide6.QtWidgets import *  # noqa: F401,F403
+    from PySide6.QtGui import *      # noqa: F403
+    from PySide6.QtCore import *     # noqa: F403
+    from PySide6.QtNetwork import *  # noqa: F403
+    _QT6 = True
+elif IS_PYQT6:
     from PyQt6.QtWidgets import *  # noqa: F401,F403
     from PyQt6.QtGui import *      # noqa: F403
     from PyQt6.QtCore import *     # noqa: F403
     from PyQt6.QtNetwork import *  # noqa: F403
     _QT6 = True
-except ImportError:
+else:
     from PyQt5.QtWidgets import *  # noqa: F401,F403
     from PyQt5.QtGui import *      # noqa: F403
     from PyQt5.QtCore import *     # noqa: F403
     from PyQt5.QtNetwork import *  # noqa: F403
+    _QT6 = False
 
 QT_VERSION = 6 if _QT6 else 5
 

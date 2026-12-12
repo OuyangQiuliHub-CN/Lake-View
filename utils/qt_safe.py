@@ -40,24 +40,24 @@ __all__ = [
 
 
 def _load_sip():
-    """返回 sip 模块（PyQt6 优先，回退 PyQt5）；都不可用时返回 None。
+    """返回对象守卫模块（PySide6 → ``shiboken6``；PyQt → ``sip``）。
 
-    ``sip.isdeleted(obj)`` 是判断 C++ 对象是否已被销毁的唯一可靠手段：
-    任何对已删除对象的属性访问 / 方法调用都可能抛 ``RuntimeError``。
+    ⚠️ 迁移到 PySide6 后**不再是 sip**：PySide6 的对应物是 ``shiboken6``，
+    且语义相反（``isValid`` 返回「有效」而非「已删除」）。两者统一由
+    ``utils/qt_binding.py`` 收口，本模块不再自己 import sip。
+
+    Returns:
+        守卫模块；当前绑定不可用时返回 None（此时 :func:`is_deleted`
+        保守返回 False）。
     """
     try:
-        from PyQt6 import sip as _sip  # type: ignore
-        return _sip
-    except Exception:
-        pass
-    try:
-        from PyQt5 import sip as _sip  # type: ignore
-        return _sip
+        from utils.qt_binding import sip_module as _sip_module
+        return _sip_module()
     except Exception:
         return None
 
 
-# 模块级缓存：sip 只加载一次（每次延迟回调都 import 会明显变慢）
+# 模块级缓存：守卫模块只解析一次（每次延迟回调都 import 会明显变慢）
 _SIP = _load_sip()
 
 
@@ -69,15 +69,25 @@ def sip_module():
 def is_deleted(obj: Any) -> bool:
     """判断 Qt 对象的 C++ 实例是否已被销毁。
 
+    ⚠️ 语义在 PySide6 下是**反转**的（``shiboken6.isValid`` 返回「有效」），
+    这一层已由 :func:`utils.qt_binding.is_deleted` 统一处理；本函数只是对外
+    的唯一入口（项目里 6 个文件、十余处消费方都走它）。
+
     Args:
         obj: 任意对象（通常是 QWidget / QObject 及其子类实例）。
 
     Returns:
         ``True`` 表示对象已销毁（禁止再调用其方法）；``None`` 视为已销毁。
-        sip 不可用或判定异常时返回 ``False``（保守放行，绝不因守卫本身阻断功能）。
+        守卫不可用或判定异常时返回 ``False``（保守放行，绝不因守卫本身阻断功能）。
     """
     if obj is None:
         return True
+    # 优先走统一实现（含 PySide6 语义反转）；导入失败再退回本地守卫
+    try:
+        from utils.qt_binding import is_deleted as _is_deleted
+        return bool(_is_deleted(obj))
+    except Exception:  # noqa: BLE001 - 绑定层异常时退回下面的本地实现
+        pass
     if _SIP is None:
         return False
     try:
@@ -159,7 +169,9 @@ def defer(delay_ms: int, owner: Any, fn: Optional[Callable[..., Any]],
     if fn is None or not callable(fn):
         return False
     try:
-        from gui._qt_compat import QTimer
+        # 从绑定层取，断开 utils → gui 的反向依赖
+        from utils.qt_binding import qt_core as _qc
+        QTimer = _qc.QTimer
     except Exception:
         return False
 

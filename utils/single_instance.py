@@ -39,8 +39,15 @@ import time
 # QtNetwork 仅用于 IPC 通道。这里做容错导入：即使 QtNetwork 不可用，
 # 互斥量单实例锁依然可以工作（程序仍能跑，只是无法接收后续实例的文件）。
 try:
-    from gui._qt_compat import QCoreApplication, QObject, QTimer, pyqtSignal
-    from gui._qt_compat import QLocalServer, QLocalSocket
+    # 绑定与信号机制统一从 qt_binding 取（断开 utils → gui 的反向依赖）；
+    # pyqtSignal 是由 qt_binding 导出的别名，PySide6 下等价于 Signal。
+    from utils.qt_binding import (BACKEND, pyqtSignal, qt_core as _qc,
+                                  qt_network as _qn, qt_widgets as _qw)
+    QCoreApplication = _qc.QCoreApplication
+    QObject = _qc.QObject
+    QTimer = _qc.QTimer
+    QLocalServer = _qn.QLocalServer
+    QLocalSocket = _qn.QLocalSocket
 
     QT_IPC_AVAILABLE = True
 except Exception as _qt_import_error:  # pragma: no cover - 仅在 QtNetwork 缺失时触发

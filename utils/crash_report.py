@@ -233,14 +233,15 @@ def _collect_environment() -> Dict[str, str]:
     env["操作系统"] = "%s %s" % (sys.platform, os.name)
     env["程序路径"] = _safe(sys.argv[0] if sys.argv else "（未知）")
     try:
-        from PyQt6.QtCore import QT_VERSION_STR
-        env["Qt版本"] = QT_VERSION_STR
-    except Exception:  # noqa: BLE001
-        try:
-            from PyQt5.QtCore import QT_VERSION_STR
-            env["Qt版本"] = QT_VERSION_STR
-        except Exception:  # noqa: BLE001
+        # ⚠️ PySide6 的 QtCore **没有** QT_VERSION_STR（只有 __version__ /
+        #    qVersion()），统一由 utils.qt_binding 归一化后提供。
+        from utils.qt_binding import BACKEND as _BACKEND, QT_VERSION_STR as _QVER
+        if _QVER:
+            env["Qt版本"] = "%s（%s）" % (_QVER, _BACKEND)
+        else:
             env["Qt版本"] = "（未知）"
+    except Exception:  # noqa: BLE001
+        env["Qt版本"] = "（未知）"
     env["打包状态"] = "已打包（无源码文件）" if getattr(sys, "frozen", False) else "源码运行"
     try:
         from utils.version import VERSION_STRING
