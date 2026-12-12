@@ -366,7 +366,7 @@ def resolve_proxies(proxy: str = "") -> Dict[str, str]:
             if _is_socks(value):
                 raise ProxyUnsupportedError(SOCKS5_UNSUPPORTED_ERROR)
             resolved[name] = _with_scheme(value)
-        # 其它 scheme（如 'socks'、'ftp'、'no'）一律忽略：
+        # 其它 scheme（如 'socks'、'ftp'、'no'、'all'）一律忽略：
         # 本模块只访问 https://api.github.com。
     return resolved
 
@@ -382,28 +382,64 @@ def build_opener(proxies: Optional[Dict[str, str]] = None) -> urllib.request.Ope
     return urllib.request.build_opener(handler)
 
 
-def _attach_proxy(opener: Any, proxies: Dict[str, str]) -> None:
-    """把代理设置挂到外部注入的 opener 上（尽力而为，失败不报错）。
+def _remove_handler(opener: Any, handler: Any) -> None:
+    """把一个 handler 从 opener 的各个查找表里摘掉（尽力而为）。"""
+    try:
+        opener.handlers.remove(handler)
+    except Exception:  # noqa: BLE001
+        pass
+    for attr in ("handle_open", "process_request", "process_response"):
+        lookup = getattr(opener, attr, None)
+        if not isinstance(lookup, dict):
+            continue
+        for kind, handlers in list(lookup.items()):
+            if isinstance(handlers, list) and handler in handlers:
+                try:
+                    handlers.remove(handler)
+                except Exception:  # noqa: BLE001
+                    pass
 
-    若 opener 上已经有 ProxyHandler，就**就地替换**它的 proxies，
-    保证注入的代理一定生效（否则 opener 自带的 ProxyHandler 可能抢先）。
+
+def _apply_proxy(opener: Any, proxies: Dict[str, str]) -> None:
+    """把代理设置挂到 opener 上（尽力而为，失败不报错）。
+
+    实现要点：
+
+    * 先摘掉 opener 上**原有的** ProxyHandler——否则它（可能读的是环境变量
+      或注册表）会排在我们的 handler 前面先命中，导致用户填的代理不生效；
+    * 再装上我们自己的 ProxyHandler，并保证它排在 ``handle_open`` 的最前面
+      （``ProxyHandler.handler_order == 100``，本来就比 HTTP/HTTPSHandler 靠前，
+      这里再兜一次底）。
+
+    替身 opener（例如测试用的假 opener）只要提供 ``add_handler()`` 即可，
+    它就能记录到我们装上去的 ProxyHandler，从而验证"代理确实生效"。
     """
     try:
-        existing = [h for h in getattr(opener, "handlers", [])
+        handler = urllib.request.ProxyHandler(dict(proxies or {}))
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        existing = [h for h in list(getattr(opener, "handlers", []) or [])
                     if isinstance(h, urllib.request.ProxyHandler)]
     except Exception:  # noqa: BLE001
         existing = []
-    if existing:
-        for handler in existing:
+    for old in existing:
+        _remove_handler(opener, old)
+    try:
+        opener.add_handler(handler)
+    except Exception:  # noqa: BLE001 - 替身 opener 可能不支持 add_handler
+        return
+    for kind in ("http", "https"):
+        try:
+            handlers = opener.handle_open.get(kind)
+        except Exception:  # noqa: BLE001
+            handlers = None
+        if isinstance(handlers, list) and handler in handlers:
             try:
-                handler.proxies = dict(proxies or {})
+                handlers.remove(handler)
+                handlers.insert(0, handler)
             except Exception:  # noqa: BLE001
                 pass
-        return
-    try:
-        opener.add_handler(urllib.request.ProxyHandler(dict(proxies or {})))
-    except Exception:  # noqa: BLE001 - 替身 opener 可能不支持 add_handler
-        pass
 
 
 # --------------------------------------------------------------------------
@@ -642,7 +678,7 @@ def check_for_update(current_version: str,
         except Exception as exc:  # noqa: BLE001
             return _error_info("无法初始化网络请求：%r" % (exc,), current_version, chan)
     else:
-        _attach_proxy(opener, proxies)
+        _apply_proxy(opener, proxies)
 
     url = API_LATEST_URL if chan == CHANNEL_RELEASE else API_RELEASES_URL
     request = urllib.request.Request(

@@ -6,8 +6,8 @@ build_trash/
 *.spec.bak
 
 # 安装包产物（只保留源码与脚本，不入版本库）
-setup/release/*.exe
-setup/test/*.exe
+setup/release/
+setup/test/
 
 # 构建时冻结的 build 号：每次构建都会变（时间戳），入版本库会污染历史。
 # 缺失时 utils/version.py 会用自身 mtime 兜底，不影响运行。
@@ -27,9 +27,32 @@ _qa*.py
 _qa*.png
 _qa*.jpg
 *.log
-_gen_assets.py
+# 注意：_gen_assets.py **必须入库** —— 它是 setup/_assets/使用条款.txt 的
+# 唯一真源（该资源曾被外部清理软件多次误删，需靠它再生；许可文本不能丢）
 _icon_probe/
 *.tmp
+
+# ── 一次性媒体素材与验证脚本（不入库）──────────────────────────────
+_qa_media/
+_integ_sample.pdf
+_verify_sample.pdf
+_restore_associations.py
+_verify_fixes.py
+# 一次性最小复现脚本与测试输出（**正式回归套件是 qa_*_tests.py，那些保留**）
+qa_mb_repro_*.py
+qa_*_out.txt
+qa_*_result*.txt
+
+# ── 各类工具缓存 ─────────────────────────────────────────────────
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+
+# ── 更新器临时下载与运行日志（运行时产物）──────────────────────────
+*.part
+.lake_view_logs/
+.lake_view_logs*/
 
 # ── 编辑器 / 系统 ───────────────────────────────────────────────────
 .vscode/
