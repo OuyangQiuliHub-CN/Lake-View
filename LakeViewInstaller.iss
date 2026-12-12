@@ -136,6 +136,13 @@ Name: "{autoprograms}\Lake View"; Filename: "{app}\{#MyAppExeName}"; IconFilenam
 Name: "{autodesktop}\Lake View"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\view_icon.ico"; Comment: "Lake View PDF Viewer"; Tasks: desktopicon
 
 [Registry]
+; ⚠️ 2026-12-12 起：**安装器不再注册任何默认打开方式**。
+; 下面 `.pdf/.md/.txt/.html/.htm` 的「默认值」写入已全部注释停用，
+; 默认应用统一由用户在「Windows 设置 > 默认应用」里选择
+; （程序设置页有直达入口：「在 Windows 设置中管理本程序的文件类型与链接开关」）。
+; 保留的部分：InstallPath（升级判定要用）、ProgID 定义（图标/命令字典）、
+; `.ext\OpenWithProgIDs`（只让本程序出现在右键「打开方式」列表里，不改默认）。
+
 ; 设置应用程序路径到注册表
 Root: HKA; Subkey: "SOFTWARE\Lake View"; ValueType: string; ValueName: "InstallPath"; ValueData: "{app}"; Flags: uninsdeletevalue
 
@@ -155,7 +162,8 @@ Root: HKCR; Subkey: ".pdf\shell\openwithlakeview"; Flags: uninsdeletekey
 ; `.jpg` 的 UserChoice 升级到 Lake View.Image 也只会得到一个空图标。
 
 ; PDF（默认勾选）
-Root: HKCR; Subkey: ".pdf"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.PDF"; Tasks: assoc_pdf; Flags: uninsdeletevalue; Check: ShouldInstallM
+; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
+;Root: HKCR; Subkey: ".pdf"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.PDF"; Tasks: assoc_pdf; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.PDF"; ValueType: string; ValueName: ""; ValueData: "PDF 文件"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.PDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\pdf_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.PDF\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
@@ -164,7 +172,8 @@ Root: HKCR; Subkey: "{#MyAppName}.PDF\shell\open\command"; ValueType: string; Va
 Root: HKCR; Subkey: ".pdf\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.PDF"; ValueData: ""; Tasks: assoc_pdf; Flags: uninsdeletevalue; Check: ShouldInstallM
 
 ; Markdown（默认勾选，M 版专属）
-Root: HKCR; Subkey: ".md"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.MD"; Tasks: assoc_md; Flags: uninsdeletevalue; Check: ShouldInstallM
+; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
+;Root: HKCR; Subkey: ".md"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.MD"; Tasks: assoc_md; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.MD"; ValueType: string; ValueName: ""; ValueData: "Markdown 文件"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.MD\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\md_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.MD\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
@@ -173,7 +182,8 @@ Root: HKCR; Subkey: "{#MyAppName}.MD\shell\open\command"; ValueType: string; Val
 Root: HKCR; Subkey: ".md\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.MD"; ValueData: ""; Tasks: assoc_md; Flags: uninsdeletevalue; Check: ShouldInstallM
 
 ; TXT 纯文本文档（默认不勾选）
-Root: HKCR; Subkey: ".txt"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Text"; Tasks: assoc_txt; Flags: uninsdeletevalue; Check: ShouldInstallM
+; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
+;Root: HKCR; Subkey: ".txt"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Text"; Tasks: assoc_txt; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Text"; ValueType: string; ValueName: ""; ValueData: "纯文本文档"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Text\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\txt_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Text\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
@@ -182,8 +192,10 @@ Root: HKCR; Subkey: "{#MyAppName}.Text\shell\open\command"; ValueType: string; V
 Root: HKCR; Subkey: ".txt\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Text"; ValueData: ""; Tasks: assoc_txt; Flags: uninsdeletevalue; Check: ShouldInstallM
 
 ; 网页（HTML/MHTML，默认不勾选；1 个任务覆盖 4 个扩展名）
-Root: HKCR; Subkey: ".html"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
-Root: HKCR; Subkey: ".htm"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
+;Root: HKCR; Subkey: ".html"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
+;Root: HKCR; Subkey: ".htm"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: ".xhtml"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: ".mhtml"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Web"; ValueType: string; ValueName: ""; ValueData: "HTML/MHTML 网页"; Flags: uninsdeletekey; Check: ShouldInstallM

@@ -696,8 +696,10 @@ class LakeViewViewer(QMainWindow):
         self.setWindowTitle("Lake View")
         
         # 设置固定大小
-        self.resize(1000, 700)
-        self.setMinimumSize(800, 600)
+        # 默认窗口尺寸（2026-12-12 用户反馈偏小 → 1280x860，最小 940x700）：
+        # 阅读器的主视图区越大越好；小屏时会由 Qt 自动收缩到屏幕可用区域。
+        self.resize(1280, 860)
+        self.setMinimumSize(940, 700)
         
         # 设置窗口图标
         self._setup_app_icon()
