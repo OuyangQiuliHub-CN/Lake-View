@@ -528,6 +528,70 @@ def verify_exe_flavor(tag, dist_dir):
     return True
 
 
+def generate_install_manifest(tag="M"):
+    """生成 ``install_manifest.json``（差异化更新的本地基线）。
+
+    为什么必须有：``utils/updater`` 的差异计划靠「本地清单 vs 远端清单」
+    逐文件比对 sha256，只下载不一致的文件。没有这份清单，客户端无法判断
+    哪些文件需要更新，只能退化成下载整个安装包。
+
+    清单放在 ``dist/view-{tag}/install_manifest.json``：iss 的 ``[Files]`` 用
+    ``dist/view-M/*`` + ``recursesubdirs`` 递归复制，会自动把它装进 ``{app}``，
+    所以**不需要改 iss**。另外在 ``setup/release`` 留一份同名副本，供上传到
+    GitHub Release 当远端清单使用。
+
+    ⚠️ 清单本身**不能列进自己的 files 表**（会形成自我引用：更新时它的哈希
+    永远在变，导致每次都多下载一个无用文件）。
+
+    Returns:
+        int: 0 成功；非 0 失败（失败只警告，不阻断构建——更新功能可以退化）。
+    """
+    try:
+        from utils.updater import (INSTALL_MANIFEST_NAME, save_manifest,
+                                   sha256_file)
+    except Exception as e:  # noqa: BLE001 - 清单缺失不该让构建失败
+        log(f"警告：无法导入 utils.updater，跳过清单生成: {e}")
+        return 1
+    try:
+        from utils.version import VERSION
+    except Exception:
+        VERSION = "0.0.0"
+
+    app_dir = flavor_dist_dir(tag)
+    if not os.path.isdir(app_dir):
+        log(f"警告：{app_dir} 不存在，跳过清单生成")
+        return 1
+
+    log(f"生成安装清单（{app_dir}）…")
+    files = {}
+    count = 0
+    for dirpath, _dirnames, filenames in os.walk(app_dir):
+        for fn in filenames:
+            if fn == INSTALL_MANIFEST_NAME:
+                continue
+            full = os.path.join(dirpath, fn)
+            rel = os.path.relpath(full, app_dir).replace("\\", "/")
+            try:
+                files[rel] = {"sha256": sha256_file(full),
+                              "size": os.path.getsize(full)}
+                count += 1
+            except Exception as e:  # noqa: BLE001 - 单文件失败跳过
+                log(f"  跳过 {rel}: {e}")
+    data = {"version": VERSION, "files": files}
+    ok = save_manifest(os.path.join(app_dir, INSTALL_MANIFEST_NAME), data)
+    if not ok:
+        log("警告：写入 install_manifest.json 失败")
+        return 1
+    release_dir = os.path.join(ROOT, "setup", "release")
+    try:
+        os.makedirs(release_dir, exist_ok=True)
+        save_manifest(os.path.join(release_dir, "manifest.json"), data)
+    except Exception:
+        pass
+    log(f"清单已生成：{count} 个文件，版本 {VERSION}")
+    return 0
+
+
 def build_installer(channel=None):
     """编译安装包（仅 M 风味，不再区分 M/C，故无 /DMyAppType）。"""
     iscc = find_iscc()
@@ -641,6 +705,9 @@ def main():
         ensure_doc_assets()
         # 仅面向简/繁中文：剔除其它语言资源（.qm / qtwebengine_locales .pak）
         trim_non_chinese_language_resources(tag)
+        # 差异化更新的基线清单：必须在**所有文件定稿之后**生成，
+        # 否则算出的 sha256 与实际安装内容不一致，更新会误判为「全部要更新」。
+        generate_install_manifest(tag)
 
     # 构建安装包：默认（仅 M）且未禁用安装包时；--tag 模式不生成安装包
     if args.tag:
