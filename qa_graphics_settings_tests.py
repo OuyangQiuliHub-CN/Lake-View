@@ -1348,11 +1348,15 @@ def sec6_scrollbar_fusion():
           isinstance(fusion_px, int) and isinstance(native_px, int)
           and fusion_px > 0 and native_px == 0,
           "fusion_px=%r native_px=%r" % (fusion_px, native_px))
-    check("6.3c 产品生效样式下 app 级 QSS 接管了滚动条 subcontrol",
-          isinstance(eff_px, int) and eff_px == 0
-          and isinstance(fusion_px, int) and fusion_px > 0,
-          "effective_px=%r（产品环境：产品 app 级 QSS 接管，覆盖控件级注入）"
-          " fusion_px=%r（干净环境 Fusion：同一规则可渲染）" % (eff_px, fusion_px))
+    # 2026-12-12 修订：产品**不再挂 app 级 QSS**（gui/app_style.py 用 QProxyStyle
+    # 换风格，明确不调 setStyleSheet）。因此控件级 QSS 在产品样式下应**正常生效**，
+    # 且与干净 Fusion 环境渲染一致 —— 不再是旧的「被 app 级 QSS 覆盖成 0」。
+    check("6.3c 产品生效样式下控件级 QSS 能正常渲染（无 app 级 QSS 干扰）",
+          isinstance(eff_px, int) and isinstance(fusion_px, int)
+          and eff_px > 0 and eff_px == fusion_px,
+          "effective_px=%r（产品环境：控件级 QSS 生效）"
+          " fusion_px=%r（干净环境 Fusion：应与产品环境一致）"
+          % (eff_px, fusion_px))
 
     # 源码级：启动路径里必须出现 Fusion
     try:

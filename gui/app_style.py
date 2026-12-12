@@ -54,47 +54,74 @@ FUSION_STYLE_NAME = "Fusion"
 _NATIVE_STYLE_NAMES = ("windows11", "windowsvista")
 
 
-def _scrollbar_elements():
-    """需要交给 Fusion 绘制的滚动条 ControlElement 集合。
+def _enum_value(ns_name, member):
+    """取 QStyle 下某个枚举成员的兼容值（PyQt6 走子枚举命名空间，PyQt5 走顶层）。
 
-    PyQt6 用 ``QStyle.ControlElement``，PyQt5 用 ``QStyle.CE_*``；
-    这里做兼容取值，两种风味都能跑。
+    PyQt6：``QStyle.ControlElement.CE_ScrollBarSlider``
+    PyQt5：``QStyle.CE_ScrollBarSlider``
+    """
+    holder = getattr(QStyle, ns_name, None)
+    if holder is not None:
+        value = getattr(holder, member, None)
+        if value is not None:
+            return value
+    return getattr(QStyle, member, None)
+
+
+def _scrollbar_elements():
+    """需要**交给 Fusion 绘制**的滚动条 ControlElement 集合（滑块 + 箭头）。
+
+    ⚠️ 只放这三项：``CE_ScrollBarSlider`` / ``CE_ScrollBarAddLine`` /
+    ``CE_ScrollBarSubLine``。轨道页（AddPage/SubPage）**不在这里**——
+    它们要走"不绘制"分支，见 :func:`_scrollbar_page_elements`。
+
+    （``CE_ScrollBarSubControl`` 在 Qt 6 已不存在，取值返回 None 被跳过。）
     """
     names = ("CE_ScrollBarSubControl", "CE_ScrollBarSlider",
              "CE_ScrollBarAddLine", "CE_ScrollBarSubLine")
-    out = set()
-    for name in names:
-        # PyQt6: QStyle.ControlElement.CE_xxx
-        holder = getattr(QStyle, "ControlElement", None)
-        if holder is not None:
-            value = getattr(holder, name, None)
-            if value is not None:
-                out.add(value)
-                continue
-        # PyQt5: QStyle.CE_xxx
-        value = getattr(QStyle, name, None)
-        if value is not None:
-            out.add(value)
-    return out
+    return {v for v in (_enum_value("ControlElement", n) for n in names)
+            if v is not None}
+
+
+def _scrollbar_page_elements():
+    """滚动条**轨道页**元素：``CE_ScrollBarAddPage`` / ``CE_ScrollBarSubPage``。
+
+    ⚠️ **这是 Qt 6 的关键点**：Qt 5 里轨道底由 ``PE_ScrollBarGroove``（primitive）
+    绘制，而 **Qt 6 已移除该 primitive**，轨道底改由这两个 **ControlElement**
+    绘制。若不在 ``drawControl`` 里拦掉它们，轨道仍会走原生/ Fusion 绘制 →
+    用户看到的「旧样式」和那条与内容背景不一致的灰色轨道带就是这么来的。
+    """
+    names = ("CE_ScrollBarAddPage", "CE_ScrollBarSubPage")
+    return {v for v in (_enum_value("ControlElement", n) for n in names)
+            if v is not None}
+
+
+def _scrollbar_metrics():
+    """需要**改用 Fusion 尺寸**的滚动条 PixelMetric 集合。
+
+    只委托 ``drawControl`` 是不够的：proxy 的 ``baseStyle`` 是系统原生，
+    ``pixelMetric(PM_ScrollBarExtent)`` 仍返回**原生窄滑块**的宽度，
+    Fusion 只能按这个尺寸去画 → 看起来几乎没变。
+    把尺寸也交给 Fusion，Fusion 的观感才真正生效。
+    """
+    names = ("PM_ScrollBarExtent", "PM_ScrollBarSliderThickness")
+    return {v for v in (_enum_value("PixelMetric", n) for n in names)
+            if v is not None}
 
 
 def _scrollbar_groove_element():
-    """滚动条**轨道**（groove）对应的绘制元素。
+    """滚动条**轨道底**对应的 primitive 元素（Qt 5 有效，Qt 6 返回 None）。
 
     PyQt6 用 ``QStyle.PrimitiveElement.PE_ScrollBarGroove``，
-    PyQt5 用 ``QStyle.PE_ScrollBarGroove``；照 ``_scrollbar_elements()``
-    的兼容模式取值。
+    PyQt5 用 ``QStyle.PE_ScrollBarGroove``。
 
     Returns:
-        元素枚举值；两个命名空间都没有时返回 None（表示该平台不支持，
-        此时无需抑制 —— 不绘制 groove 本来就是「不调用」的默认行为）。
+        元素枚举值；两边都没有时返回 None。
+        ⚠️ **Qt 6 返回 None 是正常的**（该 primitive 已被移除），Qt 6 的轨道底
+        抑制靠 :func:`_scrollbar_page_elements` + ``drawControl`` 实现，
+        不是靠这里。保留本函数只为 Qt 5（C 版冻结）分支仍生效。
     """
-    holder = getattr(QStyle, "PrimitiveElement", None)
-    if holder is not None:
-        value = getattr(holder, "PE_ScrollBarGroove", None)
-        if value is not None:
-            return value
-    return getattr(QStyle, "PE_ScrollBarGroove", None)
+    return _enum_value("PrimitiveElement", "PE_ScrollBarGroove")
 
 
 class ScrollBarOnlyProxyStyle(QProxyStyle):
@@ -123,10 +150,21 @@ class ScrollBarOnlyProxyStyle(QProxyStyle):
         if self._fusion is None:
             self._fusion = self.baseStyle()
         self._scrollbar_elements = _scrollbar_elements()
+        self._scrollbar_page_elements = _scrollbar_page_elements()
+        self._scrollbar_metrics = _scrollbar_metrics()
         self._groove_element = _scrollbar_groove_element()
 
     def drawControl(self, element, option, painter, widget=None):
-        """滚动条相关元素交给 Fusion 绘制，其余走原生。"""
+        """滚动条：轨道页**不绘制**，滑块与箭头交给 Fusion，其余走原生。
+
+        顺序很重要——必须先判轨道页（"不绘制"），再判滑块/箭头（"委托"）。
+        """
+        # ① 轨道页不绘制：轨道完全透明、融进窗口背景，消除割裂色带。
+        #    ⚠️ Qt 6 的轨道底就是由这两个元素绘制的（Qt 5 的 PE_ScrollBarGroove
+        #    在 Qt 6 已移除），漏掉这一步 = 轨道仍按原生样式画出来。
+        if element in self._scrollbar_page_elements:
+            return None
+        # ② 滑块与箭头交给 Fusion（无方块箭头、滑块细净）
         try:
             if element in self._scrollbar_elements:
                 return self._fusion.drawControl(element, option, painter,
@@ -134,6 +172,23 @@ class ScrollBarOnlyProxyStyle(QProxyStyle):
         except Exception:  # noqa: BLE001 - 委托失败退回原生绘制
             pass
         return super().drawControl(element, option, painter, widget)
+
+    def pixelMetric(self, metric, option=None, widget=None):
+        """滚动条尺寸类 metric 改用 Fusion 的值。
+
+        为什么必须覆写：只委托 ``drawControl`` 时，proxy 的 ``baseStyle`` 是系统
+        原生，``pixelMetric(PM_ScrollBarExtent)`` 仍返回**原生窄滑块**宽度，
+        Fusion 只能按原生尺寸去画 → 视觉上几乎没变化。尺寸归 Fusion 后，
+        Fusion 的观感才真正生效。
+
+        其余 metric 一律走原生（按钮尺寸、图标间距等保持 Windows 原生观感）。
+        """
+        if metric in self._scrollbar_metrics:
+            try:
+                return self._fusion.pixelMetric(metric, option, widget)
+            except Exception:  # noqa: BLE001 - 委托失败退回原生
+                pass
+        return super().pixelMetric(metric, option, widget)
 
     def drawPrimitive(self, element, option, painter, widget=None):
         """抑制滚动条**轨道底（groove）**的绘制。
