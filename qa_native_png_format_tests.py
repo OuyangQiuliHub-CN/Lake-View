@@ -284,17 +284,17 @@ def test_n5_abi_version_single_source():
     ok('getattr(lakeview_native, "abi_version"' in py_src,
        "Python 侧应按 abi_version 校验")
     ok("ABI 不匹配" in py_src, "ABI 不匹配时的诊断文案应写明「ABI 不匹配」")
-    # 扩展自身版本 = 1.0.0（与产品 1.5.0 无关）
+    # 扩展自身版本 = 1.0.0（与产品版本无关）
     with open(CARGO_TOML, encoding="utf-8") as fh:
         cargo = fh.read()
     with open(PYPROJECT_TOML, encoding="utf-8") as fh:
         pyproject = fh.read()
     ok('version = "1.0.0"' in cargo, "Cargo.toml 版本应为 1.0.0")
     ok('version = "1.0.0"' in pyproject, "pyproject.toml 版本应为 1.0.0")
-    # 产品版本仍是 1.5.0（本任务不得动产品版本号）
+    # 产品版本已升到 1.7.0（首个正式发布版，2026-12-12）
     with open(os.path.join(ROOT, "utils", "version.py"), encoding="utf-8") as fh:
         version_py = fh.read()
-    ok('"1.5.0"' in version_py, "产品版本应保持 1.5.0")
+    ok('"1.7.0"' in version_py, "产品版本应为 1.7.0")
 
 
 # ────────────────────────── N6 Rust 算法的 Python 复刻 ──────────────────────────

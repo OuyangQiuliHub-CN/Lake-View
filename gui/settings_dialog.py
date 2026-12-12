@@ -67,6 +67,34 @@ try:
 except AttributeError:  # pragma: no cover - PyQt5 兜底
     _PAL_WINDOW = QPalette.Window
 
+# Base 角色 = 页面实际底色（浅色主题 #ffffff），滚动区填充用它才不会
+# 与页面产生色差（用 Window 角色会画出灰块）。
+try:
+    _PAL_BASE = QPalette.ColorRole.Base
+except AttributeError:  # pragma: no cover - PyQt5 兜底
+    _PAL_BASE = QPalette.Base
+
+# 设置对话框的局部样式表：去掉 Windows 默认 QGroupBox 的灰色边框与凹陷底色，
+# 只留标题文字；同时让分组标题与内容对齐更紧凑。
+# ⚠️ 不要在这里给 QWidget / QDialog 设 background-color——设置对话框自身要挂
+#    Acrylic 材质，任何不透明背景都会把半透明效果洗成实色。
+_DIALOG_QSS = """
+QGroupBox {
+    border: none;
+    margin-top: 10px;
+    padding-top: 2px;
+    background: transparent;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    subcontrol-position: top left;
+    left: 0px;
+    padding: 0 4px 0 0;
+    color: #4a4a4f;
+    font-weight: 600;
+}
+"""
+
 
 def _log(message):
     """写文件日志（绝不向 stdout 输出，绝不抛异常）。
@@ -108,6 +136,12 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("设置")
         self.setMinimumSize(520, 460)
         self.resize(560, 520)
+        # 不可用鼠标拖动改变大小：设置项内容固定，用可变尺寸会让「应用 / 确定」
+        # 的位置飘忽；锁定后布局稳定。
+        self.setFixedSize(self.width(), self.height())
+        # 去掉分组框的灰色边框与凹陷底色（Windows 默认 QGroupBox 会画一圈灰框），
+        # 只保留标题文字，界面更干净。
+        self.setStyleSheet(_DIALOG_QSS)
         # 异步探测显卡能力（绝不阻塞 UI）；结果经信号回到主线程更新文案。
         self.gpu_caps_ready.connect(self._on_gpu_caps_ready)
         self._start_gpu_caps_probe()
@@ -250,13 +284,8 @@ class SettingsDialog(QDialog):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        intro = QLabel(
-            "以下是 Lake View 支持的文件类型，勾选后下次打开被勾选类型的文件将使用 Lake View。",
-            page)
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
-
         layout.addWidget(self._build_gpu_group(page))
+        layout.addWidget(self._build_visual_group(page))
 
         # 列表区背景修复（v2，避免洗白勾选框）：
         # 早期用样式表 background-color: palette(window) 会**向下继承**给滚动区
@@ -270,11 +299,17 @@ class SettingsDialog(QDialog):
         scroll = QScrollArea(page)
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet("QScrollArea{border: none;}")
+        # 滚动区与容器的底色必须用 **Base 角色**（页面实际底色，浅色主题 #ffffff），
+        # **不能用 Window 角色**（#efefef）——后者会画出一块与页面不一致的灰块
+        # （用户报的"分组框灰色背景框"）。
+        # 仍用 palette 方案而非样式表 background-color：样式表会**向下继承**给
+        # 滚动区内的每个 QCheckBox，把勾选框指示器染成浅灰、几乎不可见；
+        # palette 不继承，深浅主题也能自动跟随。
         scroll.viewport().setAutoFillBackground(True)
-        scroll.viewport().setBackgroundRole(_PAL_WINDOW)
+        scroll.viewport().setBackgroundRole(_PAL_BASE)
         container = QWidget(scroll)
         container.setAutoFillBackground(True)
-        container.setBackgroundRole(_PAL_WINDOW)
+        container.setBackgroundRole(_PAL_BASE)
         container_layout = QVBoxLayout(container)
         container_layout.setContentsMargins(4, 4, 4, 4)
         container_layout.setSpacing(10)
@@ -317,24 +352,21 @@ class SettingsDialog(QDialog):
         layout.addWidget(scroll, 1)
 
         hint = QLabel(
-            "安装向导只会注册你在向导中勾选的类型（PDF / MD 默认勾选，TXT 与网页需自行选择）；"
-            "此处勾选后同样注册为当前用户（HKCU）的默认打开方式，取消勾选会撤销本程序写入的关联。\n"
-            "Windows 的「可打开网站的应用」页只显示 MSIX 包注册的应用，"
-            "传统安装包无法加入该页。",
-            page)
+            "此处勾选即注册为当前用户（HKCU）的默认打开方式，"
+            "取消勾选会撤销本程序写入的关联。", page)
         hint.setWordWrap(True)
         hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
         layout.addWidget(hint)
         return page
 
     def _build_gpu_group(self, page: QWidget) -> QWidget:
-        """构建「图形」分组：GPU 加速复选框 + 模糊透明开关 + 能力状态说明。
+        """构建「图形」分组：GPU 加速复选框 + 能力状态说明。
 
         说明文案由异步探测结果驱动（检测中 / 不支持 DX11 / 支持 DX11 但无云母 /
         全部可用），探测期间显示「正在检测显卡能力…」，绝不阻塞界面。
 
-        「启用模糊透明效果」与「启用 GPU 加速」**相互独立**：
-        前者只管窗口背景材质（云母 / Acrylic），后者只管 OpenGL 视口渲染。
+        「启用 GPU 加速」与「视觉效果」分组里的模糊透明开关**相互独立**：
+        前者只管 OpenGL 视口渲染，后者只管窗口背景材质。
         """
         group = QGroupBox("图形", page)
         layout = QVBoxLayout(group)
@@ -346,17 +378,34 @@ class SettingsDialog(QDialog):
         self.gpu_check.setEnabled(False)
         layout.addWidget(self.gpu_check)
 
-        # ── 模糊透明（云母 / Acrylic）独立开关 ──
-        self.blur_check = QCheckBox("启用模糊透明效果", group)
+        self.gpu_status_label = QLabel("正在检测显卡能力…", group)
+        self.gpu_status_label.setWordWrap(True)
+        self.gpu_status_label.setStyleSheet(
+            "QLabel{color:#666666;font-size:12px;}")
+        layout.addWidget(self.gpu_status_label)
+        return group
+
+    def _build_visual_group(self, page: QWidget) -> QWidget:
+        """构建「视觉效果」分组：全局 / 放映 / 查看视图 三处模糊透明开关。
+
+        三个开关彼此独立，但**「全局模糊透明」是总开关**——它关闭时，另两项
+        失去意义（灰显）。放映模式另有一条硬约束：**放映背景恒定无任何透明
+        模糊效果**（由放映子进程的材质守卫负责），故「放映背景模糊透明」
+        只在用户显式开启时才生效。
+        """
+        group = QGroupBox("视觉效果", page)
+        layout = QVBoxLayout(group)
+        layout.setSpacing(6)
+
+        self.blur_check = QCheckBox("全局模糊透明", group)
         self.blur_check.setChecked(bool(self.config.is_blur_transparent()))
-        # 该开关与 GPU 探测结果无关（材质只需要 Win11 + dwmapi），故**始终可用**
+        # 该开关与 GPU 探测结果无关（材质只需 Win11 + dwmapi），故**始终可用**
         self.blur_check.setEnabled(True)
         self.blur_check.setToolTip(
-            "为窗口挂载 DWM 背景材质（云母 / Acrylic）。\n"
+            "为窗口挂载 DWM 背景材质（Acrylic）。\n"
             "与「启用 GPU 加速」相互独立：关闭 GPU 加速不影响本项。")
         layout.addWidget(self.blur_check)
 
-        # ── 最大化时禁用模糊透明 ──
         self.fullscreen_blur_check = QCheckBox(
             "在全屏模式下禁用模糊透明效果", group)
         self.fullscreen_blur_check.setChecked(
@@ -364,25 +413,43 @@ class SettingsDialog(QDialog):
         self.fullscreen_blur_check.setEnabled(True)
         self.fullscreen_blur_check.setToolTip(
             "窗口最大化时关掉背景材质（最大化后客户区被拉满，材质反而显得脏）。\n"
-            "注意：这里的「全屏」指**窗口最大化**，不是放映模式；\n"
-            "放映模式恒定不显示任何透明模糊效果。")
+            "注意：这里的「全屏」指 **F11 全屏 / 菜单「查看 → 全屏」**，"
+            "不是放映模式。")
         layout.addWidget(self.fullscreen_blur_check)
 
-        self.gpu_status_label = QLabel("正在检测显卡能力…", group)
-        self.gpu_status_label.setWordWrap(True)
-        self.gpu_status_label.setStyleSheet(
-            "QLabel{color:#666666;font-size:12px;}")
-        layout.addWidget(self.gpu_status_label)
+        self.slideshow_blur_check = QCheckBox(
+            "放映背景模糊透明", group)
+        self.slideshow_blur_check.setChecked(
+            bool(self.config.is_slideshow_blur_transparent()))
+        self.slideshow_blur_check.setEnabled(True)
+        self.slideshow_blur_check.setToolTip(
+            "放映（PPT 式全屏）时也给窗口背景挂材质。\n"
+            "默认关闭：放映背景默认是纯色、无任何效果。")
+        layout.addWidget(self.slideshow_blur_check)
 
-        # 诚实边界：解码无法 GPU 化，不能宣传成「全部 GPU 化」
-        note = QLabel(
-            "开启后：文档页与图片的缩放采样、重绘合成改由 GPU（OpenGL 纹理）完成；"
-            "侧栏缩略图的 JPEG/PNG 解码与预缩放仍由 CPU 线程池处理（图片解码无法 "
-            "GPU 化）。云母背景需要 DirectX 12 且 Windows 11。", group)
-        note.setWordWrap(True)
-        note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
-        layout.addWidget(note)
+        self.view_blur_check = QCheckBox(
+            "查看视图背景模糊透明", group)
+        self.view_blur_check.setChecked(
+            bool(self.config.is_view_blur_transparent()))
+        self.view_blur_check.setEnabled(True)
+        self.view_blur_check.setToolTip(
+            "文档视图区的空白处透出窗口材质。\n"
+            "页面本身自带背景，不受影响。")
+        layout.addWidget(self.view_blur_check)
+
+        # 「全局模糊透明」关闭时，另两项灰显（联动）
+        self.blur_check.toggled.connect(self._sync_visual_group_state)
+        self._sync_visual_group_state(self.blur_check.isChecked())
         return group
+
+    def _sync_visual_group_state(self, blur_on: bool) -> None:
+        """全局模糊透明关闭时，灰显其余三项。"""
+        for widget in (self.fullscreen_blur_check, self.slideshow_blur_check,
+                        self.view_blur_check):
+            try:
+                widget.setEnabled(bool(blur_on))
+            except RuntimeError:
+                pass
 
     def _start_gpu_caps_probe(self) -> None:
         """异步探测显卡能力；任何异常都降级为「不可用」，不影响对话框。"""
@@ -526,25 +593,33 @@ class SettingsDialog(QDialog):
                 pass
 
     def _apply_blur_settings(self) -> None:
-        """把「模糊透明」两个开关写入配置并让主窗口立即生效（不重启）。
+        """把「视觉效果」分组的开关写入配置并让主窗口立即生效（不重启）。
 
-        与「启用 GPU 加速」完全解耦：
-          * 「启用模糊透明效果」→ 开关式：开 = 挂材质，关 = 撤材质；
-          * 「在全屏模式下禁用模糊透明效果」→ 状态式：影响窗口最大化时的材质。
+        四个开关：
+          * 「全局模糊透明」→ 开关式：开 = 挂材质，关 = 撤材质（总开关）；
+          * 「在全屏模式下禁用模糊透明效果」→ 状态式：影响 F11 全屏时的材质；
+          * 「放映背景模糊透明」→ 放映子进程的背景材质；
+          * 「查看视图背景模糊透明」→ 文档视图区空白处透出材质。
         """
         try:
             blur = bool(self.blur_check.isChecked())
             fullscreen = bool(self.fullscreen_blur_check.isChecked())
+            slideshow = bool(self.slideshow_blur_check.isChecked())
+            view_blur = bool(self.view_blur_check.isChecked())
         except RuntimeError:
             return
-        try:
-            self.config.set_blur_transparent(blur)
-        except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
-            _log("保存模糊透明设置失败: %r" % (exc,))
-        try:
-            self.config.set_disable_blur_in_fullscreen(fullscreen)
-        except Exception as exc:  # noqa: BLE001
-            _log("保存全屏禁用模糊透明设置失败: %r" % (exc,))
+        for setter, value, label in (
+                (self.config.set_blur_transparent, blur, "全局模糊透明"),
+                (self.config.set_disable_blur_in_fullscreen, fullscreen,
+                 "全屏禁用模糊透明"),
+                (self.config.set_slideshow_blur_transparent, slideshow,
+                 "放映背景模糊透明"),
+                (self.config.set_view_blur_transparent, view_blur,
+                 "查看视图背景模糊透明")):
+            try:
+                setter(value)
+            except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+                _log("保存%s设置失败: %r" % (label, exc))
         apply_fn = getattr(self.viewer, "apply_blur_transparent", None)
         if not callable(apply_fn):
             return

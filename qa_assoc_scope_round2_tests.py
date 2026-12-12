@@ -837,6 +837,18 @@ class FakeConfig(object):
     def is_disable_blur_in_fullscreen(self):
         return True
 
+    def is_slideshow_blur_transparent(self):
+        return False
+
+    def set_slideshow_blur_transparent(self, value):
+        self._values["slideshow_blur_transparent"] = bool(value)
+
+    def is_view_blur_transparent(self):
+        return True
+
+    def set_view_blur_transparent(self, value):
+        self._values["view_blur_transparent"] = bool(value)
+
     def set_disable_blur_in_fullscreen(self, value):
         self._values["disable_blur_in_fullscreen"] = bool(value)
 
@@ -923,7 +935,8 @@ def test_d2_group_titles_and_note():
     _app, dialog, _cfg, _v = _dialog({})
     titles = [box.title() for box in dialog.findChildren(QGroupBox)]
     # 2026-12：系统页新增「图形」分组（GPU 加速开关），排在关联分组之前
-    eq(titles, ["图形", "便携文档", "Markdown", "网页"],
+    # 「视觉效果」分组是 2026-12-12 新增的（全局 / 放映 / 查看视图 三处模糊透明）
+    eq(titles, ["图形", "视觉效果", "便携文档", "Markdown", "网页"],
        "D2 分组标题应为图形 + 3 个关联分组（无空图片分组），实际 %r"
        % (titles,))
     all_text = []

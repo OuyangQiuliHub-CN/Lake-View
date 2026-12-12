@@ -983,6 +983,21 @@ class LakeViewViewer(QMainWindow):
 
         view_menu.addSeparator()
 
+        # 「查看视图背景模糊透明」：文档视图区空白处透出窗口材质。
+        # 与设置页「视觉效果 → 查看视图背景模糊透明」是同一个开关，两处保持同步。
+        self.view_blur_action = QAction("查看视图背景模糊透明", self)
+        self.view_blur_action.setCheckable(True)
+        try:
+            _default_view_blur = bool(self.config.is_view_blur_transparent())
+        except Exception:
+            _default_view_blur = True
+        self.view_blur_action.setChecked(_default_view_blur)
+        self.view_blur_action.triggered.connect(
+            self._toggle_view_blur_transparent)
+        view_menu.addAction(self.view_blur_action)
+
+        view_menu.addSeparator()
+
         self.goto_page_action = QAction("跳转到页...", self)
         self.goto_page_action.setShortcut(QKeySequence("Ctrl+G"))
         self.goto_page_action.triggered.connect(self._goto_page)
@@ -1745,7 +1760,7 @@ class LakeViewViewer(QMainWindow):
         """显示文档（PDF / Markdown / TXT / HTML / 图片），按扩展名选择渲染器。"""
         if tab_index is None:
             tab_index = self.tab_widget.currentIndex()
-        
+
         self.current_file = file_path
         self.current_page = 0
         self.current_zoom = 100
@@ -1793,6 +1808,15 @@ class LakeViewViewer(QMainWindow):
             self.pdf_renderer = PDFRenderer()
         # 新标签页继承当前的缩放模式开关状态
         self.pdf_renderer.set_zoom_enabled(self.zoom_enabled)
+        # 「查看视图背景模糊透明」：新渲染器建好后立即按当前开关应用，
+        # 否则菜单里勾了但打开文档仍是不透明背景。
+        try:
+            self._apply_view_blur_transparent(
+                bool(self.view_blur_action.isChecked())
+                if getattr(self, "view_blur_action", None) is not None
+                else bool(self.config.is_view_blur_transparent()))
+        except Exception:
+            pass
         if self.pdf_renderer.open_file(file_path):
             self.total_pages = self.pdf_renderer.get_page_count()
             # 图片模式：打开的是文件夹里的第 N 张时，渲染器索引是 N，
@@ -2114,6 +2138,42 @@ class LakeViewViewer(QMainWindow):
         else:
             enabled = bool(checked)
         self._apply_play_live_photos(enabled)
+
+    def _toggle_view_blur_transparent(self, checked=False):
+        """菜单「查看视图背景模糊透明」槽：切换开关、写回配置并立即生效。
+
+        与设置页「视觉效果 → 查看视图背景模糊透明」是同一个开关：
+        两处任一改动都会写同一份配置，另一处下次打开时按配置对齐。
+        """
+        action = getattr(self, "view_blur_action", None)
+        if action is not None:
+            enabled = bool(action.isChecked())
+        else:
+            enabled = bool(checked)
+        try:
+            self.config.set_view_blur_transparent(enabled)
+        except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+            print("[gpu] 保存查看视图背景模糊透明设置失败: %r" % (exc,))
+        self._apply_view_blur_transparent(enabled)
+
+    def _apply_view_blur_transparent(self, enabled):
+        """把「视图区背景透出材质」应用到文档视图。
+
+        实现方式：文档视图的**背景**改为透明（页面自身的白底不受影响），
+        这样 Acrylic 材质能从页面以外的空白处透出来。
+        """
+        try:
+            from gui.view_bg import find_viewport, set_viewport_transparent
+            for name in ("pdf_renderer", "image_renderer", "markdown_renderer",
+                         "text_renderer", "html_renderer"):
+                renderer = getattr(self, name, None)
+                if renderer is None:
+                    continue
+                viewport = find_viewport(renderer)
+                if viewport is not None:
+                    set_viewport_transparent(viewport, bool(enabled))
+        except Exception as exc:  # noqa: BLE001 - 失败不影响主流程
+            print("[gpu] 应用查看视图背景模糊透明失败: %r" % (exc,))
 
     def _go_to_first_page(self):
         """跳转到首页"""
@@ -3961,15 +4021,22 @@ class LakeViewViewer(QMainWindow):
         """当前是否应当显示模糊透明（云母 / Acrylic）效果。
 
         判定顺序（任一不满足即关闭）：
-          1. 放映模式恒定**不显示**任何透明模糊效果（不受任何开关影响）；
-          2. 「启用模糊透明效果」总开关关闭；
-          3. 窗口已最大化，且「在全屏模式下禁用模糊透明效果」开启。
+          1. 放映模式：仅当「放映背景模糊透明」开关**显式开启**时才允许；
+             默认（开关关闭）恒定不显示任何透明模糊效果；
+          2. 「全局模糊透明」总开关关闭；
+          3. 窗口已 F11 全屏，且「在全屏模式下禁用模糊透明效果」开启。
 
         Returns:
             bool: True 表示允许显示材质（仍需平台支持才能真正挂上）。
         """
         if getattr(self, "_slideshow_mode", False):
-            return False
+            # 放映：默认纯色无效果；用户显式开启「放映背景模糊透明」才放行
+            try:
+                if not self.config.is_slideshow_blur_transparent():
+                    return False
+            except Exception:  # noqa: BLE001 - 读配置失败按关闭处理
+                return False
+            return True
         try:
             if not self.config.is_blur_transparent():
                 return False
@@ -3986,6 +4053,31 @@ class LakeViewViewer(QMainWindow):
         except Exception:  # noqa: BLE001
             return False
         return True
+
+    def apply_blur_transparent(self, enabled):
+        """运行时开关「全局模糊透明」（设置页点「应用」走这里，不需重启）。
+
+        Args:
+            enabled: True 挂载 DWM 背景材质；False 撤掉材质回到不透明背景。
+
+        Returns:
+            bool: True 表示材质状态已按期望应用。
+        """
+        try:
+            if not enabled:
+                self._restore_mica()
+                self._gpu_mica_active = False
+                return True
+            return bool(self._recreate_for_mica(
+                True, caps=getattr(self, "_last_gpu_caps", None)))
+        except Exception as exc:  # noqa: BLE001 - 失败只回滚不抛
+            print("[gpu] 应用模糊透明设置失败，回滚为不透明: %r" % (exc,))
+            try:
+                self._rollback_mica_surface()
+            except Exception:
+                pass
+            self._gpu_mica_active = False
+            return False
 
     def _recreate_for_mica(self, enabled, caps=None):
         """运行时开关云母：按需重建 alpha 表面（设置页点「应用」走这里）。

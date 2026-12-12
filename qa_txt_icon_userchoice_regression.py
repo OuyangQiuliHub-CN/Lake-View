@@ -400,6 +400,18 @@ class FakeConfig(object):
     def is_disable_blur_in_fullscreen(self):
         return True
 
+    def is_slideshow_blur_transparent(self):
+        return False
+
+    def set_slideshow_blur_transparent(self, value):
+        self._values["slideshow_blur_transparent"] = bool(value)
+
+    def is_view_blur_transparent(self):
+        return True
+
+    def set_view_blur_transparent(self, value):
+        self._values["view_blur_transparent"] = bool(value)
+
     def set_disable_blur_in_fullscreen(self, value):
         self._values["disable_blur_in_fullscreen"] = bool(value)
 
