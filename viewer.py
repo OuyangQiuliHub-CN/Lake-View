@@ -94,7 +94,15 @@ def _supported_extensions() -> tuple:
     try:
         from gui.lake_view import _TEXT_EXTS, _HTML_EXTS, _IMAGE_EXTS
         return base + tuple(_TEXT_EXTS) + tuple(_HTML_EXTS) + tuple(_IMAGE_EXTS)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
+        # ⚠️ 不要静默：这里失败意味着 _TEXT_EXTS/_HTML_EXTS/_IMAGE_EXTS 都拿不到
+        # （只有 .md/.pdf/.txt 可用，图片与网页会被误判为"不支持的文件格式"）。
+        # 2026-12-12 就因打包漏 QtOpenGLWidgets.pyd 触发过一次，排查了半天。
+        try:
+            from utils.boot_log import write_log
+            write_log("[startup] 导入 gui.lake_view 扩展名常量失败: %r" % (exc,))
+        except Exception:  # noqa: BLE001 - 日志不可用也不能影响启动
+            pass
         return base
 
 

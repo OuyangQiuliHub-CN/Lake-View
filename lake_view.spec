@@ -12,7 +12,9 @@ import sysconfig
 if sys.version_info < (3, 9):
     _qt_excludes = ['PyQt6']   # C 风味：Win7/PyQt5
 else:
-    _qt_excludes = ['PyQt5']   # M 风味：PyQt6，排除源码里的 PyQt5 回退 import
+    # M 风味：PySide6（LGPL）。**必须同时排除 PyQt6 与 PyQt5** —— PyQt6 是
+    # GPL-3.0-only，一旦被误打包会直接破坏本项目的 AGPL-3.0 合规。
+    _qt_excludes = ['PyQt6', 'PyQt5']
 
 
 def _collect_heif_binaries():
@@ -68,7 +70,16 @@ def _media_hiddenimports():
     if sys.version_info < (3, 9):
         wanted += ['PyQt5.QtMultimedia', 'PyQt5.QtMultimediaWidgets']
     else:
-        wanted += ['PyQt6.QtMultimedia', 'PyQt6.QtMultimediaWidgets']
+        wanted += ['PySide6.QtMultimedia', 'PySide6.QtMultimediaWidgets']
+        # ⚠️ GPU 加速视口（QOpenGLWidget）在 PySide6 里位于独立模块
+        #    PySide6.QtOpenGLWidgets，是**运行时惰性导入**，静态分析看不到。
+        #    漏打会造成：qt_module("OpenGLWidgets") 返回 None → 上层若没判空
+        #    就抛 AttributeError → gui.lake_view 整体导入失败 →
+        #    viewer.py 拿不到 _IMAGE_EXTS → 图片被误判为"不支持的文件格式"
+        #    （2026-12-12 真实踩过）。
+        wanted += ['PySide6.QtOpenGLWidgets']
+        # 打印对话框用 QtPrintSupport（gui/print_page.py）
+        wanted += ['PySide6.QtPrintSupport']
     out = []
     for name in wanted:
         try:
@@ -143,11 +154,11 @@ a = Analysis(
                  + ['utils.thumb_cache']
                  # GPU 能力探测（ctypes，禁 import Qt，仅在设置页/主窗口懒导入）
                  + ['utils.gpu_caps', 'gui.mica_backdrop']
-                 # HTML 查看（PyQt6 WebEngine）懒导入：静态分析收集不到，
+                 # HTML 查看（PySide6 WebEngine）懒导入：静态分析收集不到，
                  # 必须显式 hiddenimport 触发 PyInstaller 的 QtWebEngine 钩子
                  # （该钩子负责打包 QtWebEngineProcess.exe 与相关资源）。
-                 + ['PyQt6.QtWebEngineWidgets', 'PyQt6.QtWebEngineCore',
-                    'PyQt6.QtWebChannel']
+                 + ['PySide6.QtWebEngineWidgets', 'PySide6.QtWebEngineCore',
+                    'PySide6.QtWebChannel']
                  # HEIF/HEIC 解码（utils.image_decode 里惰性 import pillow_heif）
                  # 与实况照片播放（gui.image_renderer 里惰性 import QtMultimedia）
                  # 都是运行时才 import，静态分析看不到，显式兜底（按环境探测）。

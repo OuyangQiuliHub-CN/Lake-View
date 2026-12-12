@@ -34,7 +34,10 @@ except Exception:  # pragma: no cover
 # 导入失败时置 None，`set_gpu_rendering(True)` 会安全地返回 False（保持 CPU 路径）。
 try:  # pragma: no cover - 依赖运行环境
     from utils.qt_binding import qt_module as _qt_module  # type: ignore
-    QOpenGLWidget = _qt_module("OpenGLWidgets").QOpenGLWidget  # type: ignore
+    # qt_module() 取不到模块时返回 None（其 .QOpenGLWidget 会抛 AttributeError），
+    # 这里显式判空，保证「缺 QtOpenGLWidgets」时优雅降级到 CPU 渲染而非导入失败。
+    _ogl_mod = _qt_module("OpenGLWidgets")  # type: ignore
+    QOpenGLWidget = getattr(_ogl_mod, "QOpenGLWidget", None) if _ogl_mod else None  # type: ignore
 except ImportError:  # pragma: no cover - PyQt5 兜底
     try:
         from PyQt5.QtWidgets import QOpenGLWidget  # type: ignore
@@ -934,12 +937,64 @@ class ImageRenderer(QWidget):
         except Exception:  # noqa: BLE001 - 探测异常不拦（保持既有行为）
             return True
 
-    def _schedule_gl_health_check(self, gl):
-        """GL 视口装上后核对上下文是否真的可用；不可用则自动回退 CPU。
+    @staticmethod
+    def _is_mostly_black(qimage, step=0.3):
+        """采样判断一张 QImage 是否「基本全黑」（用于区分"没画出来"与"图上就是黑"）。"""
+        try:
+            w, h = qimage.width(), qimage.height()
+            if w < 8 or h < 8:
+                return False
+            pts = (0.3, 0.5, 0.7)
+            blackish = total = 0
+            for fy in pts:
+                for fx in pts:
+                    c = qimage.pixelColor(int(w * fx), int(h * fy))
+                    total += 1
+                    if c.red() < 12 and c.green() < 12 and c.blue() < 12:
+                        blackish += 1
+            return total > 0 and blackish == total
+        except Exception:  # noqa: BLE001
+            return False
 
-        ``QOpenGLWidget`` 的上下文是在**首次绘制**时才创建的：创建失败时 Qt
-        只在控制台打印一行 "Failed to create context"，视图区则是一整块黑。
-        这里在可见后延后检查 ``isValid()``，发现上下文没起来就回退。
+    def _gl_renders_content(self, gl):
+        """抓一次 GL 视口像素，判断它是否**真的画出了内容**。
+
+        ⚠️ 为什么不能只看 ``gl.isValid()``：上下文有效只代表 GL 初始化成功，
+        **不代表合成到了屏幕上**。2026-12-12 真机实测：PySide6 打包版里
+        ``isValid()`` 返回 True，但视口是一整块纯黑（图像完全没出来）；
+        关掉 GPU 加速改用 CPU 视口后立即正常显示。
+
+        Returns:
+            bool: True 表示（可能）画出了内容，或无法判断（不误判）；
+                  False 表示确定是空黑屏，应当回退。
+        """
+        label = getattr(self, "_label", None)
+        if label is None or is_deleted(label):
+            return True
+        try:
+            pm_src = label.pixmap()
+            if pm_src is None or pm_src.isNull():
+                return True                      # 没有图可对照，不判断
+            src = pm_src.toImage()
+            if self._is_mostly_black(src):
+                return True                      # 原图本身就是黑的，不能据此判失败
+            shot = gl.grab()
+            if shot is None or shot.isNull():
+                return False
+            return not self._is_mostly_black(shot.toImage())
+        except Exception:  # noqa: BLE001 - 判断失败按"正常"处理，避免误回退
+            return True
+
+    def _schedule_gl_health_check(self, gl):
+        """GL 视口装上后核对它**是否真的渲染出了内容**；否则自动回退 CPU。
+
+        两级检查：
+          1. ``gl.isValid()`` —— 上下文是否创建成功；
+          2. **像素自检** —— 抓一次视口，若「图片本身不是黑的、而视口是纯黑」
+             则判定合成失败。
+
+        ⚠️ 第 2 级必不可少：PySide6 打包版实测 ``isValid()==True`` 但整块纯黑，
+        只靠第 1 级会把黑屏误判为健康（用户看到的就是"图片没有渲染"）。
 
         Args:
             gl: 已安装的 QOpenGLWidget 视口。
@@ -952,14 +1007,18 @@ class ImageRenderer(QWidget):
                     return
                 if not gl.isVisible():
                     return          # 还没显示，等下一次检查
-                if gl.isValid():
-                    return          # 上下文正常
-                print("[image] OpenGL 上下文不可用，自动回退到 CPU 渲染")
-                self.set_gpu_rendering(False)
+                if not gl.isValid():
+                    print("[image] OpenGL 上下文不可用，自动回退到 CPU 渲染")
+                    self.set_gpu_rendering(False)
+                    return
+                if not self._gl_renders_content(gl):
+                    print("[image] OpenGL 视口未渲染出内容（纯黑），自动回退到 CPU 渲染")
+                    self.set_gpu_rendering(False)
             except Exception:  # noqa: BLE001 - 健康检查绝不抛
                 pass
 
-        for delay in (600, 2000):
+        # 多档延时：首帧合成可能还没完成，给足机会再判定
+        for delay in (400, 1000, 2000, 3500):
             try:
                 QTimer.singleShot(delay, _check)
             except Exception:  # noqa: BLE001
@@ -997,6 +1056,24 @@ class ImageRenderer(QWidget):
         if enabled:
             if QOpenGLWidget is None:
                 return False
+            # ⚠️ PySide6 下**暂不启用** OpenGL 视口：真机实测显示合成不可靠 ——
+            #    isValid() 返回 True、gl.grab() 也能抓到正确内容（走 FBO 重绘），
+            #    但**屏幕上是纯黑**，即合成阶段失败；而 CPU 视口完全正常。
+            #    grab() 抓不到合成失败，所以像素自检也救不了这类黑屏。
+            #    图片查看用 CPU 缩放完全够用（Qt 的 SmoothTransformation 已足够快），
+            #    可靠性优先，待 GL 合成问题单独排查后再放开。
+            try:
+                from utils.qt_binding import IS_PYSIDE6
+                if IS_PYSIDE6:
+                    print("[image] PySide6 下不启用 OpenGL 视口（合成不可靠），"
+                          "使用 CPU 渲染")
+                    # ⚠️ 这里**不要**调 _restore_cpu_viewport()：当前根本没装 GL
+                    #    视口，再去"恢复"会白白调一次 setViewport，把正常工作的
+                    #    视口换掉、连带销毁 QLabel（正是那个经典陷阱的再现），
+                    #    真机表现为「程序直接退出」。直接返回即可。
+                    return False
+            except Exception:  # noqa: BLE001 - 判定失败则按原逻辑继续
+                pass
             # 装 GL 视口前先探一次上下文：探不到就别装（否则整块黑）
             if not self._gl_context_available():
                 print("[image] 无法创建 OpenGL 上下文，保持 CPU 渲染")

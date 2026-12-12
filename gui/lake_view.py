@@ -76,8 +76,13 @@ except Exception:  # pragma: no cover - 仅在 utils 缺失的裁剪环境下触
 # Qt5 仍在 QtWidgets。两者都取不到时置 None，GPU 加速会安全降级为 CPU 路径。
 try:
     from utils.qt_binding import qt_module as _qt_module  # noqa: N814
-    _GLViewport = _qt_module("OpenGLWidgets").QOpenGLWidget  # noqa: N814
-except ImportError:  # pragma: no cover - PyQt5 兜底
+    _ogl = _qt_module("OpenGLWidgets")
+    # ⚠️ qt_module() 在该绑定下取不到模块时返回 **None**，此时 `.QOpenGLWidget`
+    #    抛的是 **AttributeError**（不是 ImportError）。曾因只捕 ImportError，
+    #    打包漏掉 QtOpenGLWidgets.pyd 时异常穿透 => 整个 gui.lake_view 导入失败
+    #    => viewer.py 拿不到 _IMAGE_EXTS => 图片被误判为"不支持的文件格式"。
+    _GLViewport = _ogl.QOpenGLWidget if _ogl is not None else None
+except (ImportError, AttributeError):  # pragma: no cover - PyQt5 兜底
     try:
         from PyQt5.QtWidgets import QOpenGLWidget as _GLViewport  # noqa: N814
     except ImportError:
@@ -2221,7 +2226,15 @@ class LakeViewViewer(QMainWindow):
 
         实现方式：文档视图的**背景**改为透明（页面自身的白底不受影响），
         这样 Acrylic 材质能从页面以外的空白处透出来。
+
+        ⚠️ **透明必须有 alpha 表面兜底**：视口调色板设成全透明后，若窗口没有
+        alpha 表面（材质未挂 / DWM 调用失败 / 已禁用），透明区域会直接显示为
+        **纯黑** —— 用户会认为「图片没有渲染」（2026-12-12 真机踩过）。
+        因此这里先确认材质确实已挂上，否则强制按不透明处理。
         """
+        if enabled and not getattr(self, "_gpu_mica_active", False):
+            # 材质没挂 → 不做透明（保持不透明背景，图片照常显示）
+            enabled = False
         try:
             from gui.view_bg import find_viewport, set_viewport_transparent
             for name in ("pdf_renderer", "image_renderer", "markdown_renderer",
@@ -3368,6 +3381,24 @@ class LakeViewViewer(QMainWindow):
         super().showEvent(event)
         if event.spontaneous():
             return
+        # PySide6：不申请 alpha 表面（材质 DWM 调用不可靠），背景由样式绘制；
+        # 若样式不绘制背景就会整窗纯黑 —— 这里显式铺一层不透明底色兜底。
+        try:
+            from utils.qt_binding import IS_PYSIDE6
+            if IS_PYSIDE6 and not getattr(self, "_opaque_bg_applied", False):
+                self._opaque_bg_applied = True
+                from gui._qt_compat import QColor as _QC, QPalette as _QP
+                _light = _QC(0xF3, 0xF3, 0xF3)
+                for _w in (self, self.centralWidget()):
+                    if _w is None:
+                        continue
+                    _pal = _w.palette()
+                    _pal.setColor(_QP.ColorRole.Window, _light)
+                    _pal.setColor(_QP.ColorRole.Base, _QC(0xFF, 0xFF, 0xFF))
+                    _w.setPalette(_pal)
+                    _w.setAutoFillBackground(True)
+        except Exception as _exc:  # noqa: BLE001 - 兜底失败不影响启动
+            print("[gpu] 铺不透明底色失败: %r" % (_exc,))
         if not getattr(self, "_mica_surface_prepared", False):
             return
         self._mica_surface_shown = True
@@ -3865,6 +3896,17 @@ class LakeViewViewer(QMainWindow):
                 return False
         except Exception:  # noqa: BLE001 - 读配置失败按关闭处理
             return False
+        # ⚠️ PySide6 下**不预置 alpha 表面**：真机实测 DWM 材质调用返回
+        #    0x80070057（E_INVALIDARG）挂不上，而 alpha 表面已申请 → 窗口背景
+        #    没有任何绘制，整片呈**纯黑**（用户看到"图片没有渲染"，其实图已
+        #    画出、是背景黑掉了）。宁可退回不透明背景，也要保证观感正常。
+        #    待 DWM 调用在 PySide6 下修好后再放开。
+        try:
+            from utils.qt_binding import IS_PYSIDE6
+            if IS_PYSIDE6:
+                return False
+        except Exception:  # noqa: BLE001 - 判定失败则按原逻辑继续
+            pass
         if getattr(self, "_slideshow_mode", False):
             return False
         try:

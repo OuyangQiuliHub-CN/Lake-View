@@ -289,12 +289,17 @@ class AppConfig:
         self._save_config()
 
     def is_view_blur_transparent(self) -> bool:
-        """文档视图区背景是否透出模糊透明效果（默认开启）。
+        """文档视图区背景是否透出模糊透明效果（**默认关闭**）。
 
         指页面**以外**的空白区域透出窗口材质；PDF 页面本身自带白底，
         不受影响。
+
+        ⚠️ 2026-12-12 改为**默认关闭**：视图区透明是把滚动区视口调色板设成
+        全透明，**必须有窗口 alpha 表面兜底**才好看；一旦 alpha 表面没建
+        （材质未挂 / 平台不支持 / 已禁用），透明视口就直接显示为**纯黑**，
+        用户会以为「图片没有渲染」（真机实测踩过）。要开启请确认材质确实生效。
         """
-        return bool(self._config.get("view_blur_transparent", True))
+        return bool(self._config.get("view_blur_transparent", False))
 
     def set_view_blur_transparent(self, enabled: bool):
         """启用/关闭查看视图背景模糊透明（写盘失败由调用方兜底）。"""

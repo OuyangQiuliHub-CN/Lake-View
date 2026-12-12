@@ -81,11 +81,26 @@ def set_viewport_transparent(viewport: Any, enabled: bool) -> bool:
             viewport.setAttribute(
                 Qt.WidgetAttribute.WA_TranslucentBackground, True)
         else:
-            # 恢复默认：清掉自定义调色板，让控件回到 style 提供的颜色
+            # 恢复不透明：
+            # ⚠️ **绝不能** `setPalette(QPalette())` —— 默认构造的 QPalette
+            #    所有角色都是**黑色**，会把视口背景直接染成纯黑（2026-12-12
+            #    真实踩过：图片显示正常但周围一整片黑，误以为"图片没渲染"）。
+            #    必须用应用/父控件的调色板，才能跟随主题回到正常底色。
             viewport.setAttribute(
                 Qt.WidgetAttribute.WA_TranslucentBackground, False)
             viewport.setAutoFillBackground(True)
-            viewport.setPalette(QPalette())
+            palette = None
+            try:
+                from gui._qt_compat import QApplication
+                if QApplication.instance() is not None:
+                    palette = QApplication.palette()
+            except Exception:  # noqa: BLE001
+                palette = None
+            if palette is None:
+                parent = viewport.parentWidget()
+                palette = parent.palette() if parent is not None else None
+            if palette is not None:
+                viewport.setPalette(palette)
         viewport.update()
         return True
     except Exception:  # noqa: BLE001 - 失败不影响主流程

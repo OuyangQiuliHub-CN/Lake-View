@@ -188,7 +188,16 @@ def trim_non_chinese_language_resources(tag):
     注意：qtwebengine_resources*.pak / icudtl.dat 等非语言资源不受影响。
     """
     dist = flavor_dist_dir(tag)
-    trans_dir = os.path.join(dist, "_internal", "PyQt6", "Qt6", "translations")
+    # ⚠️ 绑定目录层级不同：PyQt6 是 PyQt6/Qt6/translations，
+    #    PySide6 是 **PySide6/translations**（没有中间的 Qt6 一层）。
+    trans_dir = None
+    for _cand in (os.path.join(dist, "_internal", "PySide6", "translations"),
+                  os.path.join(dist, "_internal", "PyQt6", "Qt6", "translations")):
+        if os.path.isdir(_cand):
+            trans_dir = _cand
+            break
+    if trans_dir is None:
+        trans_dir = os.path.join(dist, "_internal", "PySide6", "translations")
     if not os.path.isdir(trans_dir):
         return
     removed = 0
@@ -487,24 +496,35 @@ def verify_exe_flavor(tag, dist_dir):
     """生成安装包前校验指定 dist 目录内打包的 Qt 与目标风味一致。
 
     背景：曾发生过"只重编译 ISCC、没重打 exe"，而 dist/ 里残留的是上一次
-    另一风味的 exe，导致安装包装进去的是错误版本的程序。此守卫确保
-    PyInstaller 产物与目标风味匹配：M -> PyQt6 且无 PyQt5；C -> PyQt5 且无 PyQt6。
+    另一风味的 exe，导致安装包装进去的是错误版本的程序。
+
+    期望的绑定（2026-12-12 起）：
+      * **M 风味 -> PySide6**（LGPL-3.0，可与本项目 AGPL-3.0 合法链接），
+        且**必须没有 PyQt6 / PyQt5**（PyQt6 是 GPL-3.0-only，误打包会破坏合规）
+      * C 风味 -> PyQt5，且无 PyQt6 / PySide6（C 版已冻结，仅 legacy 手动构建）
 
     tag:      "M" 或 "C"
     dist_dir: 该风味的最终 dist 目录（dist/view-M 或 dist/view-C）
     """
     internal = os.path.join(dist_dir, "_internal")
     rel = os.path.relpath(dist_dir, ROOT)
-    expected = 5 if tag == "C" else 6
-    other = 6 if expected == 5 else 5
-    ok = os.path.isdir(os.path.join(internal, f"PyQt{expected}"))
-    bad = os.path.isdir(os.path.join(internal, f"PyQt{other}"))
-    if not ok or bad:
+    if tag == "C":
+        required = "PyQt5"
+        forbidden = ("PyQt6", "PySide6")
+    else:
+        required = "PySide6"
+        forbidden = ("PyQt6", "PyQt5")
+    ok = os.path.isdir(os.path.join(internal, required))
+    present_bad = [n for n in forbidden
+                   if os.path.isdir(os.path.join(internal, n))]
+    if not ok or present_bad:
         log(f"错误: {rel} 的 Qt 风味与目标 {tag} 不符"
-            f"（期望 PyQt{expected}，实际 PyQt{expected}={'有' if ok else '无'}，"
-            f"PyQt{other}={'有' if bad else '无'}）。")
+            f"（期望 {required}={'有' if ok else '无'}，"
+            f"不应出现 {present_bad or '无'}）。"
+            + ("  ⚠️ PyQt6 是 GPL-3.0-only，被误打包会破坏本项目的 AGPL 合规。"
+               if "PyQt6" in present_bad else ""))
         return False
-    log(f"exe 风味校验通过: {rel} -> PyQt{expected}（{tag}）")
+    log(f"exe 风味校验通过: {rel} -> {required}（{tag}）")
     return True
 
 

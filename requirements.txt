@@ -1,20 +1,29 @@
-# Lake View 运行时依赖（M 版 / PyQt6 / Windows 11）
+# Lake View 运行时依赖（M 版 / PySide6 / Windows 11）
 #
-# ⚠️ 许可证提示（发布前务必阅读 docs/发布合规与许可证审查报告.md）：
-#   * PyQt6（含 PyQt6-WebEngine）= GPL-3.0-only 或 Riverbank 商业许可
-#   * PyMuPDF                = AGPL-3.0 或 Artifex 商业许可
-#   ⚠️ AGPL-3.0 与 GPL-3.0 **互不兼容** —— 二者同时存在时，
-#      项目无法用单一开源许可合规分发。闭源发布必须购买两份商业许可。
+# ⚠️ 许可证说明（发布前务必阅读 docs/发布合规与许可证审查报告.md）：
+#   * PySide6  = **LGPL-3.0**（Qt 官方 Python 绑定，AGPLv3 项目可合法链接）
+#   * PyMuPDF  = AGPL-3.0 或 Artifex 商业许可
+#   ✅ 本项目以 **AGPL-3.0-or-later** 发布，与上述两者**兼容**
+#      （LGPL-3.0 允许被 AGPLv3 作品链接；PyMuPDF 本身就是 AGPLv3）。
+#
+#   ⚠️ 已**移除 PyQt6**：它是 **GPL-3.0-only**，与 PyMuPDF 的 AGPL-3.0
+#      **互不兼容** —— 二者并存时项目无法用单一开源许可合规分发。
+#      2026-12-12 起改用 PySide6（LGPL），这是本次迁移的**核心合规理由**。
 #
 # 版本号与构建解释器（D:\App\Python\3.14.7）实际安装版本严格对齐，
 # 保证他人按本文件复现构建时得到同一套依赖（许可证矩阵也随之稳定）。
 
-# ── 界面框架 ──────────────────────────────────────────────────────
-# PyQt6 本身是 GPL-3.0-only（**不是** LGPL —— LGPL 的是 Qt 本体）
-PyQt6==6.11.0
+# ── 界面框架（LGPL-3.0，可被 AGPLv3 项目链接）──────────────────────
+# PySide6 是 meta 包，会把 Essentials + Addons 全装上（约 647MB）；
+# 需要精确控制体积时可只装 Essentials + Addons + WebEngine 三个分包。
+PySide6==6.12.0
+PySide6-Essentials==6.12.0
+PySide6-Addons==6.12.0
 # HTML/MHTML 网页渲染必需（gui/html_renderer.py + lake_view.spec 的
-# PyQt6.QtWebEngineWidgets），此前漏列
-PyQt6-WebEngine==6.11.0
+# PySide6.QtWebEngineWidgets）
+PySide6-WebEngine==6.12.0.140
+# Qt 的 Python 对象绑定运行时（PySide6 必装；对应 PyQt 世界的 sip）
+shiboken6==6.12.0
 
 # ── PDF 处理 ──────────────────────────────────────────────────────
 # AGPL-3.0 或 Artifex 商业许可（闭源发布须购 OEM / Subscription 许可）
@@ -29,6 +38,6 @@ pillow-heif==1.9.0
 pywin32==312
 charset-normalizer==3.4.7
 
-# 说明：Pillow 由 pillow-heif 间接依赖（MIT-CMU 许可），未单独锁定版本；
-#       PyQt6-sip 由 PyQt6 依赖（双许可，随 PyQt6 商业许可覆盖）。
+# 说明：Pillow 由 pillow-heif 间接依赖（MIT-CMU 许可），未单独锁定版本。
 #       构建工具（pyinstaller 等）见 requirements-dev.txt。
+#       Win7 遗留分支仍用 PyQt5，见 requirements-win7.txt（C 版已冻结）。

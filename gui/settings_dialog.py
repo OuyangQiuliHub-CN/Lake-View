@@ -692,6 +692,22 @@ class SettingsDialog(QDialog):
 
     def _apply_gpu_caps_to_ui(self, caps) -> None:
         """把能力快照映射为「复选框可用性 + 一行说明」（四态文案）。"""
+        # ⚠️ PySide6 下 GPU 加速（OpenGL 视口）**暂不可用**：真机实测视口合成
+        #    不可靠（isValid()=True 但屏幕纯黑），已在 image_renderer 里禁用。
+        #    这里必须**如实灰显**，不能让用户勾了却无效（那比没有开关更糟）。
+        try:
+            from utils.qt_binding import IS_PYSIDE6
+            if IS_PYSIDE6:
+                self.gpu_check.setEnabled(False)
+                self._set_gpu_check_checked(False)
+                self.gpu_status_label.setText(
+                    "当前版本使用 CPU 渲染：PySide6 迁移后 OpenGL 视口的"
+                    "屏幕合成尚不可靠，GPU 加速暂不可用（不影响查看与缩放）")
+                self.gpu_status_label.setToolTip(
+                    "图片查看已由 CPU 平滑缩放完成；GPU 视口待合成问题解决后再开放。")
+                return
+        except Exception:  # noqa: BLE001 - 判定失败则走原有能力映射
+            pass
         if caps is None:
             # 探测失败 / 模块不可用：明确告知降级，禁止勾选（保持 CPU 渲染）
             self.gpu_check.setEnabled(False)
