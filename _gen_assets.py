@@ -131,7 +131,18 @@ TEST_NOTICE = """
 """
 
 def write(name, text):
+    """写入资源文件；**已存在则跳过**。
+
+    ⚠️ 本脚本只是「文件被外部清理误删时」的兜底生成器，它内嵌的模板文本会
+    逐渐落后于真实文档（例如自述文件已经从「1.3.0 PDF 查看器」更新到
+    「1.7.0 全格式文档查看器」，而模板还是旧的）。
+    真源是版本库里的 `setup/_assets/*.txt`，因此这里**绝不覆盖已存在的文件**
+    —— 否则 build.py 的自愈逻辑一跑就把新版文档冲回旧模板。
+    """
     p = os.path.join(OUT, name)
+    if os.path.exists(p):
+        print("kept(已存在):", p)
+        return
     with open(p, "w", encoding="utf-8-sig", newline="\r\n") as f:
         f.write(text)
     print("written:", p)
