@@ -342,36 +342,21 @@ class SettingsDialog(QDialog):
             container_layout.addWidget(title_label)
             container_layout.addWidget(body)
 
-        # 列出**全部**扩展名，包含图片类型。
-        # ⚠️ 2026-12-12 修正：此前用 `if ext not in ASSOCIATION_EXTENSIONS:
-        #    continue` 把图片（19 项里的位图/照片/矢量图像）整组过滤掉，
-        #    导致设置页里根本没有图片类型的勾选项 —— 用户反馈「图片查看能力
-        #    没了」正是这个原因。安装器不再抢注册默认关联之后，勾选列表就是
-        #    用户把本程序关联到图片类型的**唯一入口**，必须全部列出。
-        by_group: Dict[str, list] = {}
-        for ext, desc, group in file_association.EXTENSION_CATALOG:
-            by_group.setdefault(group, []).append((ext, desc))
-        for group in file_association.GROUP_ORDER:
-            items = by_group.get(group)
-            if not items:
-                continue
-            title_label, box = self._make_section(group, container)
-            box_layout = QVBoxLayout(box)
-            box_layout.setContentsMargins(0, 0, 0, 0)
-            box_layout.setSpacing(2)
-            for ext, desc in items:
-                check = QCheckBox("%s    %s" % (ext, desc), box)
-                box_layout.addWidget(check)
-                self._assoc_checks[ext] = check
-            container_layout.addWidget(title_label)
-            container_layout.addWidget(box)
-
-        image_note = QLabel(
-            "图片文件不注册为默认打开方式；如需用本程序查看，"
-            "可在资源管理器「打开方式」中选择。", container)
-        image_note.setWordWrap(True)
-        image_note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
-        container_layout.addWidget(image_note)
+        # ── 文件类型管理：**不再提供复选框列表**（2026-12-12 用户要求）──
+        # 理由：安装器已完全不碰扩展名关联（删掉了 4 个「使用 Lake View 打开」
+        # 勾选项与全部 .ext 写入），统一由「Windows 设置 > 默认应用」管理——
+        # 那里能给 PDF / Markdown / 文本 / 网页 / 图片（26 种）分配本程序，
+        # 而且 Windows 会正确处理 UserChoice 的哈希校验，比程序自己写更可靠。
+        # 设置页保留唯一入口：下面的跳转按钮。
+        # 原来那 33 个复选框（19 项扩展名 × 分组）已全部移除。
+        note = QLabel(
+            "文件类型的默认打开方式请在 Windows 设置里管理。"
+            "安装程序不会改动任何文件关联；本程序是否出现在列表里，"
+            "取决于安装时登记的「可处理文件类型」能力（26 种：PDF / Markdown / "
+            "文本 / 网页 / 各类图片）。", container)
+        note.setWordWrap(True)
+        note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        container_layout.addWidget(note)
 
         settings_button = QPushButton(
             "在 Windows 设置中管理本程序的文件类型与链接开关", container)
@@ -379,8 +364,9 @@ class SettingsDialog(QDialog):
         container_layout.addWidget(settings_button)
 
         hint = QLabel(
-            "此处勾选即注册为当前用户（HKCU）的默认打开方式，"
-            "取消勾选会撤销本程序写入的关联。", container)
+            "点击打开系统设置后，选择某个扩展名 → 选择默认应用 → 选中 Lake View。"
+            "Windows 可能要求你逐个扩展名指定，这是系统的设计（防止程序静默抢占）。",
+            container)
         hint.setWordWrap(True)
         hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
         container_layout.addWidget(hint)
