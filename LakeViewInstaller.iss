@@ -108,15 +108,20 @@ Name: "chinese"; MessagesFile: "compiler:Default.isl"
 ; 扁平化任务列表（不写 GroupDescription）：避免 Inno 在 150% 高 DPI 下
 ; TNewCheckListBox 的"分组头与条目相互重叠"的已知渲染 bug（与 WizardSizePercent
 ; 触发的是同一类根因）。功能不变，仅去掉"文件关联/快捷方式/完成操作"分组标题。
-; 文件关联范围（用户 2026-11-29 决定）：只保留 4 组 —— PDF / MD / TXT / 网页，
-; 其中 PDF 与 MD **默认勾选**（不写 Flags: unchecked），TXT 与网页**默认不勾选**。
-; 图片类型（19 种）一律不注册默认关联，因此不出现在此列表里。
+; ⚠️ 2026-12-12 起：**不再提供任何「使用 Lake View 打开」勾选项**。
+; 安装器完全不碰扩展名的默认值 / OpenWithProgIDs，改为在「Windows 设置 >
+; 应用 > 默认应用」里统一管理（安装器只登记 Capabilities 让程序出现在那里）。
+; 本程序设置页有直达按钮，跳转到同一页面。
 ; 不用 checkedonce：升级安装由 UsePreviousTasks=yes 沿用用户上次的勾选，
 ; 首次安装才使用此处的默认值。
-Name: "assoc_pdf"; Description: "将 PDF 文件使用 {#MyAppName} 打开"; Check: ShouldInstallM
-Name: "assoc_md"; Description: "将 MD 文件使用 {#MyAppName} 打开"; Check: ShouldInstallM
-Name: "assoc_txt"; Description: "将 TXT 文件使用 {#MyAppName} 打开"; Flags: unchecked; Check: ShouldInstallM
-Name: "assoc_web"; Description: "将 HTML/MHTML 网页使用 {#MyAppName} 打开"; Flags: unchecked; Check: ShouldInstallM
+; ↑ 已删除：安装器不再提供「使用 Lake View 打开」勾选项（统一由 Windows 设置管理）
+;Name: "assoc_pdf"; Description: "将 PDF 文件使用 {#MyAppName} 打开"; Check: ShouldInstallM
+; ↑ 已删除：安装器不再提供「使用 Lake View 打开」勾选项（统一由 Windows 设置管理）
+;Name: "assoc_md"; Description: "将 MD 文件使用 {#MyAppName} 打开"; Check: ShouldInstallM
+; ↑ 已删除：安装器不再提供「使用 Lake View 打开」勾选项（统一由 Windows 设置管理）
+;Name: "assoc_txt"; Description: "将 TXT 文件使用 {#MyAppName} 打开"; Flags: unchecked; Check: ShouldInstallM
+; ↑ 已删除：安装器不再提供「使用 Lake View 打开」勾选项（统一由 Windows 设置管理）
+;Name: "assoc_web"; Description: "将 HTML/MHTML 网页使用 {#MyAppName} 打开"; Flags: unchecked; Check: ShouldInstallM
 Name: "desktopicon"; Description: "在桌面创建快捷方式"; Flags: checkedonce
 Name: "runafterinstall"; Description: "完成后运行 {#MyAppName}"; Flags: checkedonce
 
@@ -212,7 +217,7 @@ Root: HKCR; Subkey: "{#MyAppName}.PDF\DefaultIcon"; ValueType: string; ValueName
 Root: HKCR; Subkey: "{#MyAppName}.PDF\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.PDF\shell\open"; ValueType: string; ValueName: ""; ValueData: "通过 {#MyAppName} 查看PDF文档"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.PDF\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Check: ShouldInstallM
-Root: HKCR; Subkey: ".pdf\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.PDF"; ValueData: ""; Tasks: assoc_pdf; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".pdf\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.PDF"; ValueData: ""; Tasks: assoc_pdf; Flags: uninsdeletevalue; Check: ShouldInstallM
 
 ; Markdown（默认勾选，M 版专属）
 ; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
@@ -222,7 +227,7 @@ Root: HKCR; Subkey: "{#MyAppName}.MD\DefaultIcon"; ValueType: string; ValueName:
 Root: HKCR; Subkey: "{#MyAppName}.MD\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.MD\shell\open"; ValueType: string; ValueName: ""; ValueData: "通过 {#MyAppName} 查看Markdown文档"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.MD\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Check: ShouldInstallM
-Root: HKCR; Subkey: ".md\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.MD"; ValueData: ""; Tasks: assoc_md; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".md\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.MD"; ValueData: ""; Tasks: assoc_md; Flags: uninsdeletevalue; Check: ShouldInstallM
 
 ; TXT 纯文本文档（默认不勾选）
 ; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
@@ -232,24 +237,24 @@ Root: HKCR; Subkey: "{#MyAppName}.Text\DefaultIcon"; ValueType: string; ValueNam
 Root: HKCR; Subkey: "{#MyAppName}.Text\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Text\shell\open"; ValueType: string; ValueName: ""; ValueData: "通过 {#MyAppName} 查看文本文档"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Text\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Check: ShouldInstallM
-Root: HKCR; Subkey: ".txt\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Text"; ValueData: ""; Tasks: assoc_txt; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".txt\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Text"; ValueData: ""; Tasks: assoc_txt; Flags: uninsdeletevalue; Check: ShouldInstallM
 
 ; 网页（HTML/MHTML，默认不勾选；1 个任务覆盖 4 个扩展名）
 ; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
 ;Root: HKCR; Subkey: ".html"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
 ; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
 ;Root: HKCR; Subkey: ".htm"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
-Root: HKCR; Subkey: ".xhtml"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
-Root: HKCR; Subkey: ".mhtml"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".xhtml"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".mhtml"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.Web"; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Web"; ValueType: string; ValueName: ""; ValueData: "HTML/MHTML 网页"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Web\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\web_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Web\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Web\shell\open"; ValueType: string; ValueName: ""; ValueData: "通过 {#MyAppName} 查看网页"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.Web\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" ""%1"""; Flags: uninsdeletekey; Check: ShouldInstallM
-Root: HKCR; Subkey: ".html\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
-Root: HKCR; Subkey: ".htm\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
-Root: HKCR; Subkey: ".xhtml\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
-Root: HKCR; Subkey: ".mhtml\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".html\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".htm\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".xhtml\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
+;Root: HKCR; Subkey: ".mhtml\OpenWithProgIDs"; ValueType: string; ValueName: "{#MyAppName}.Web"; ValueData: ""; Tasks: assoc_web; Flags: uninsdeletevalue; Check: ShouldInstallM
 
 ; 图片分组 ProgID（**无条件注册**；不写任何图片扩展名的默认值 / OpenWithProgIDs）
 ; 作用域仅为「图标字典 + 打开命令」：启动自愈把用户在「打开方式」里已做出的选择
