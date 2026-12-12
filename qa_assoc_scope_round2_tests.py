@@ -933,7 +933,17 @@ def test_d2_group_titles_and_note():
     from gui._qt_compat import QGroupBox, QLabel
 
     _app, dialog, _cfg, _v = _dialog({})
-    titles = [box.title() for box in dialog.findChildren(QGroupBox)]
+    # 2026-12-12：分组框的灰色边框被去掉后，QGroupBox 已换成
+    # 「标题 QLabel + 普通 QWidget 容器」（QGroupBox 一旦用 QSS 改 margin/padding，
+    # 它的 sizeHint 会与子控件实际几何不一致 → 内容溢出、标题与内容压在一起）。
+    # 因此分组标题现在是 QLabel，用 objectName == "sectionTitle" 标识。
+    titles = []
+    for lbl in dialog.findChildren(QLabel):
+        try:
+            if lbl.objectName() == "sectionTitle":
+                titles.append(lbl.text())
+        except Exception:
+            pass
     # 2026-12：系统页新增「图形」分组（GPU 加速开关），排在关联分组之前
     # 「视觉效果」分组是 2026-12-12 新增的（全局 / 放映 / 查看视图 三处模糊透明）
     eq(titles, ["图形", "视觉效果", "便携文档", "Markdown", "网页"],

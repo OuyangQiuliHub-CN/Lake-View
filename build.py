@@ -86,29 +86,24 @@ def _stamp():
 
 
 def trash(path):
-    """
-    移除一个旧产物：优先送系统回收站（send2trash），不可用时改名搬进 build_trash/。
-    绝不使用任何会触发沙箱"禁止删除"拦截的删除调用（rm / rmtree / --clean）。
-    """
-    name = os.path.basename(os.path.normpath(path))
-    ts = _stamp()
-    # 1) 优先：送回收站（真实机器上即真正清理，且可恢复）
-    try:
-        import send2trash  # 用户若想走回收站：pip install send2trash
-        send2trash.send2trash(path)
-        log(f"已送回收站: {name}")
-        return
-    except Exception:
-        pass
-    # 2) 兜底：改名搬进 build_trash/（同文件系统 rename，沙箱允许）
-    os.makedirs(TRASH_ROOT, exist_ok=True)
-    dest = os.path.join(TRASH_ROOT, f"{name}_{ts}")
-    i = 1
-    while os.path.exists(dest):
-        dest = os.path.join(TRASH_ROOT, f"{name}_{ts}_{i}")
-        i += 1
-    shutil.move(path, dest)
-    log(f"已移到 build_trash/: {name}")
+  """
+  移除一个旧产物：改名搬进 build_trash/。
+
+  ⚠️ **不要用 send2trash / 任何删除调用**：送回收站在本机沙箱下会触发
+  「批量删除需确认」拦截（一次清理 1500+ 个文件直接 BUILD_RC=1），
+  而项目约定是**只 mv 进 build_trash/**（同文件系统 rename，沙箱允许，
+  且用户仍可随时取回）。
+  """
+  name = os.path.basename(os.path.normpath(path))
+  ts = _stamp()
+  os.makedirs(TRASH_ROOT, exist_ok=True)
+  dest = os.path.join(TRASH_ROOT, f"{name}_{ts}")
+  i = 1
+  while os.path.exists(dest):
+    dest = os.path.join(TRASH_ROOT, f"{name}_{ts}_{i}")
+    i += 1
+  shutil.move(path, dest)
+  log(f"已移到 build_trash/: {name}")
 
 
 def clean_old_artifacts():

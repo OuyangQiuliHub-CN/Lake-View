@@ -80,20 +80,11 @@ except AttributeError:  # pragma: no cover - PyQt5 兜底
 # ⚠️ 不要在这里给 QWidget / QDialog 设 background-color——设置对话框自身要挂
 #    Acrylic 材质，任何不透明背景都会把半透明效果洗成实色。
 _DIALOG_QSS = """
-QGroupBox {
-    border: none;
-    margin-top: 10px;
-    padding-top: 2px;
-    background: transparent;
-}
-QGroupBox::title {
-    subcontrol-origin: margin;
-    subcontrol-position: top left;
-    left: 0px;
-    padding: 0 4px 0 0;
-    color: #4a4a4f;
-    font-weight: 600;
-}
+/* ⚠️ **不要在这里给 QGroupBox 写 border/margin/padding 规则**：
+   QGroupBox 的标题位置与内容区高度由 Qt 的布局计算决定，QSS 一旦改动
+   margin/padding，sizeHint 就与子控件实际几何不一致 → 内容溢出到
+   滚动区外、与下方文字重叠，标题也会与内容压在一起（真机实测连续踩坑）。
+   去掉分组框边框请用代码 `QGroupBox.setFlat(True)` —— 原生方式，不影响布局。 */
 """
 
 
@@ -186,6 +177,11 @@ class SettingsDialog(QDialog):
                 return False
             self.setAttribute(
                 Qt.WidgetAttribute.WA_TranslucentBackground, True)
+            # ⚠️ QDialog 要用 QSS 绘制自定义背景，必须显式开启 WA_StyledBackground
+            #    （否则顶层窗口不走样式表绘制）。缺了它 → 对话框**空白区域**
+            #    完全没有背景绘制，会直接透出桌面（真机实测：底部一大块空白里
+            #    能看到清晰的桌面壁纸小猫，而不是模糊的 Acrylic）。
+            self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
             self._backdrop = MicaBackdrop()
             return True
         except Exception as exc:  # noqa: BLE001 - 失败退回不透明外观
@@ -210,6 +206,9 @@ class SettingsDialog(QDialog):
             return False
         if ok:
             self._set_content_tint(dark, translucent=True)
+        else:
+            # 材质没挂上 → 铺不透明底色（否则整窗黑块）
+            self._set_content_tint(dark, translucent=False)
         return ok
 
     def _is_dark_theme(self) -> bool:
@@ -236,12 +235,16 @@ class SettingsDialog(QDialog):
         """
         try:
             if translucent:
-                base = QColor(28, 28, 30, 235) if dark else QColor(249, 249, 250, 235)
-                dialog_bg = ("rgba(28, 28, 30, 235)" if dark
-                             else "rgba(249, 249, 250, 235)")
-            else:
+                # 客户区**完全透明**：由 DWM 的 Acrylic 统一呈现，这样原生标题栏
+                # 与客户区是同一份材质，不会出现「标题栏是未模糊的壁纸色、
+                # 客户区是灰块」的割裂感（真机实测）。
                 base = QColor(0, 0, 0, 0)
                 dialog_bg = "transparent"
+            else:
+                # 材质**没生效**（平台不支持 / 开关关闭 / apply 失败）：必须
+                # 铺不透明底色，否则没有 alpha 表面兜底时整窗会变成黑块。
+                base = QColor(255, 255, 255, 255)
+                dialog_bg = "rgb(255, 255, 255)"
 
             # ① 对话框本体：追加 QSS 规则
             self.setStyleSheet(
@@ -268,6 +271,31 @@ class SettingsDialog(QDialog):
                 widget.setAutoFillBackground(True)
         except Exception as exc:  # noqa: BLE001 - 失败不影响对话框可用
             _log("设置页底色调整失败: %r" % (exc,))
+
+    # ── 分组（无边框）────────────────────────────────────────
+
+    def _make_section(self, title: str, parent: QWidget):
+        """构造一个**没有边框**的分组：标题标签 + 普通容器。
+
+        为什么不直接用 QGroupBox：QGroupBox 自带一圈 frame，去掉它只能靠
+        QSS 改 border/margin，而 QSS 一旦改动 margin/padding，它的 sizeHint
+        就与子控件实际几何不一致 → 内容溢出容器、标题与内容压在一起
+        （真机实测连续踩坑：文字重叠、条目画到区外）。``setFlat(True)`` 虽不
+        影响布局，却会在标题后留下一条横杠。
+
+        这里用「普通 QLabel 当标题 + 普通 QWidget 当内容容器」，布局计算
+        完全由标准控件规则决定，既没有边框，也不与布局纠缠。
+
+        Returns:
+            tuple: ``(标题 QLabel, 内容 QWidget)``。
+        """
+        label = QLabel(title, parent)
+        label.setObjectName("sectionTitle")
+        label.setStyleSheet(
+            "color: #4a4a4f; font-weight: 600; padding: 2px 0 4px 0;")
+        body = QWidget(parent)
+        body.setAutoFillBackground(False)
+        return label, body
 
     # ── 窗口定位 ──────────────────────────────────────────────
 
@@ -414,7 +442,8 @@ class SettingsDialog(QDialog):
         note.setWordWrap(True)
         note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
         layout.addWidget(note)
-        layout.addStretch(1)
+        # 不加 stretch：页面高度由内容决定（加了会撑高对话框，底部留一大块
+        # 空白——Acrylic 生效时那块会整片透出桌面，很突兀）
         return page
 
     def _build_system_tab(self) -> QWidget:
@@ -423,18 +452,11 @@ class SettingsDialog(QDialog):
         layout.setContentsMargins(12, 12, 12, 12)
         layout.setSpacing(8)
 
-        layout.addWidget(self._build_gpu_group(page))
-        layout.addWidget(self._build_visual_group(page))
-
-        # 列表区背景修复（v2，避免洗白勾选框）：
-        # 早期用样式表 background-color: palette(window) 会**向下继承**给滚动区
-        # 内的每个 QCheckBox，把勾选框指示器染成浅灰、在浅灰背景上几乎不可见。
-        # 现改为「只填窗口色、不向子控件继承」的 palette 方案：
-        #   * 滚动区视口用 setAutoFillBackground + _PAL_WINDOW 填 Window 色，
-        #     修掉原来的黑视口，同时不写会继承的 background-color 样式表；
-        #   * 容器 QWidget 同样用 setAutoFillBackground + _PAL_WINDOW；
-        #   * QGroupBox 默认透明，会透出容器的 Window 色（不会黑），标题深色文字正常。
-        # 这样既修复了黑底，又不污染后代控件的背景。
+        # 整个系统页放进**一个**滚动区：图形组 + 视觉效果组 + 文件关联列表 +
+        # 按钮 + 提示文字。
+        # ⚠️ 文件关联列表**不再单独套滚动区**：嵌套滚动区的高度约束会让
+        #    布局算错位置（真机实测：列表溢出区外、标题与提示文字重叠）。
+        #    只有一个滚动区时，内容长就整页滚，绝不重叠。
         scroll = QScrollArea(page)
         scroll.setWidgetResizable(True)
         scroll.setStyleSheet("QScrollArea{border: none;}")
@@ -450,8 +472,17 @@ class SettingsDialog(QDialog):
         container.setAutoFillBackground(True)
         container.setBackgroundRole(_PAL_BASE)
         container_layout = QVBoxLayout(container)
-        container_layout.setContentsMargins(4, 4, 4, 4)
+        container_layout.setContentsMargins(12, 12, 12, 12)
         container_layout.setSpacing(10)
+        # 容器高度必须**至少**容纳全部子控件，否则子控件会画到滚动区外。
+        container_layout.setSizeConstraint(
+            QVBoxLayout.SizeConstraint.SetMinimumSize)
+
+        for section in (self._build_gpu_group(container),
+                        self._build_visual_group(container)):
+            title_label, body = section
+            container_layout.addWidget(title_label)
+            container_layout.addWidget(body)
 
         # 只列出「可注册为默认打开方式」的非图片类型（ASSOCIATION_EXTENSIONS）。
         # 图片不注册默认打开方式，故不进勾选列表；按分组排版时跳过没有可勾选项
@@ -465,13 +496,15 @@ class SettingsDialog(QDialog):
             items = by_group.get(group)
             if not items:
                 continue
-            box = QGroupBox(group, container)
+            title_label, box = self._make_section(group, container)
             box_layout = QVBoxLayout(box)
+            box_layout.setContentsMargins(0, 0, 0, 0)
             box_layout.setSpacing(2)
             for ext, desc in items:
                 check = QCheckBox("%s    %s" % (ext, desc), box)
                 box_layout.addWidget(check)
                 self._assoc_checks[ext] = check
+            container_layout.addWidget(title_label)
             container_layout.addWidget(box)
 
         image_note = QLabel(
@@ -486,16 +519,15 @@ class SettingsDialog(QDialog):
         settings_button.clicked.connect(self._open_windows_default_apps)
         container_layout.addWidget(settings_button)
 
-        container_layout.addStretch(1)
-        scroll.setWidget(container)
-        layout.addWidget(scroll, 1)
-
         hint = QLabel(
             "此处勾选即注册为当前用户（HKCU）的默认打开方式，"
-            "取消勾选会撤销本程序写入的关联。", page)
+            "取消勾选会撤销本程序写入的关联。", container)
         hint.setWordWrap(True)
         hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
-        layout.addWidget(hint)
+        container_layout.addWidget(hint)
+
+        scroll.setWidget(container)
+        layout.addWidget(scroll)
         return page
 
     def _build_gpu_group(self, page: QWidget) -> QWidget:
@@ -507,9 +539,11 @@ class SettingsDialog(QDialog):
         「启用 GPU 加速」与「视觉效果」分组里的模糊透明开关**相互独立**：
         前者只管 OpenGL 视口渲染，后者只管窗口背景材质。
         """
-        group = QGroupBox("图形", page)
+        title_label, group = self._make_section("图形", page)
         layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
+        self._section_title = title_label
 
         self.gpu_check = QCheckBox("启用 GPU 加速", group)
         # 探测完成前先按配置显示勾选态，但**禁用**，避免用户在未知能力时误开
@@ -522,7 +556,7 @@ class SettingsDialog(QDialog):
         self.gpu_status_label.setStyleSheet(
             "QLabel{color:#666666;font-size:12px;}")
         layout.addWidget(self.gpu_status_label)
-        return group
+        return title_label, group
 
     def _build_visual_group(self, page: QWidget) -> QWidget:
         """构建「视觉效果」分组：全局 / 放映 / 查看视图 三处模糊透明开关。
@@ -532,8 +566,9 @@ class SettingsDialog(QDialog):
         模糊效果**（由放映子进程的材质守卫负责），故「放映背景模糊透明」
         只在用户显式开启时才生效。
         """
-        group = QGroupBox("视觉效果", page)
+        title_label, group = self._make_section("视觉效果", page)
         layout = QVBoxLayout(group)
+        layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
         self.blur_check = QCheckBox("全局模糊透明", group)
@@ -579,7 +614,7 @@ class SettingsDialog(QDialog):
         # 「全局模糊透明」关闭时，另两项灰显（联动）
         self.blur_check.toggled.connect(self._sync_visual_group_state)
         self._sync_visual_group_state(self.blur_check.isChecked())
-        return group
+        return title_label, group
 
     def _sync_visual_group_state(self, blur_on: bool) -> None:
         """全局模糊透明关闭时，灰显其余三项。"""
@@ -804,7 +839,6 @@ class SettingsDialog(QDialog):
         label.setTextFormat(Qt.TextFormat.RichText)
         label.setAlignment(Qt.AlignmentFlag.AlignTop)
         layout.addWidget(label)
-        layout.addStretch(1)
         return page
 
     # ── 读取 / 应用 ────────────────────────────────────────────
