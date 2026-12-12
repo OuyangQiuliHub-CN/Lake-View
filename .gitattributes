@@ -1,0 +1,29 @@
+# 统一换行策略，避免 Windows / Linux 混编时整文件 diff 噪声。
+# 仓库内一律存 LF；仅 Windows 批处理与 Inno Setup 脚本用 CRLF。
+
+* text=auto eol=lf
+
+*.py    text eol=lf
+*.md    text eol=lf
+*.txt   text eol=lf
+*.json  text eol=lf
+*.spec  text eol=lf
+*.yml   text eol=lf
+*.yaml  text eol=lf
+*.toml  text eol=lf
+*.rs    text eol=lf
+*.qss   text eol=lf
+
+# Inno Setup 脚本：Windows 工具链按 CRLF 读取更稳
+*.iss   text eol=crlf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+
+# 二进制资源
+*.ico   binary
+*.png   binary
+*.jpg   binary
+*.pdf   binary
+*.pyd   binary
+*.dll   binary
+*.exe   binary

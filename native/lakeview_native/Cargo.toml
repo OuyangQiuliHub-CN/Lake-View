@@ -1,0 +1,22 @@
+[package]
+name = "lakeview_native"
+version = "1.0.0"
+edition = "2021"
+description = "Lake View native PNG encoder (pure-Rust deflate, ABI-versioned)"
+
+[lib]
+name = "lakeview_native"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = "0.25"
+# zlib-rs 后端是**纯 Rust**实现，不需要任何外部 DLL / system zlib，
+# 满足 PyInstaller 单目录打包与 Windows 7 兼容约束。
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+# 不能用 panic="abort"：encode_png 用 catch_unwind 兜底，必须保持 unwind 语义。
+strip = true

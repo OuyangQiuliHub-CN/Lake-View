@@ -1,0 +1,322 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""PDF查看器启动器"""
+
+import sys
+import os
+
+# 获取当前脚本/exe的目录
+if getattr(sys, 'frozen', False):
+    # 打包后的exe
+    app_dir = os.path.dirname(sys.executable)
+else:
+    # 开发环境
+    app_dir = os.path.dirname(os.path.abspath(__file__))
+
+# 设置工作目录到exe所在目录
+os.chdir(app_dir)
+
+sys.path.insert(0, app_dir)
+
+# 启动期标准流兜底：PyInstaller windowed 模式（console=False）下 sys.stdout 与
+# sys.stderr 均为 None —— 任何 print() 都会抛 AttributeError（把真实异常掩盖掉），
+# 未捕获异常时 bootloader 无处输出 traceback，用户只会看到一句
+# "Failed to obtain/convert traceback!"。
+# 必须在此处（导入任何第三方库之前）安装：详见 utils/boot_log.py。
+try:
+    from utils.boot_log import (install_excepthook, install_safe_stdio,
+                                 install_thread_excepthook)
+    install_safe_stdio()
+    install_excepthook()
+    install_thread_excepthook()
+except Exception:
+    pass
+
+# 在导入PyQt6之前设置应用程序模型ID
+if sys.platform == 'win32':
+    try:
+        import ctypes
+        myappid = 'lakeview.viewer.1'
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(myappid)
+    except AttributeError:
+        pass
+
+# 注意：run_viewer 改为惰性导入（见 main()），以便 --thumbnail-worker 子进程
+# 路径完全不加载 PyQt / gui 包，保持轻量与稳定。
+
+# 单实例锁（依赖 ctypes.wintypes，非 Windows 环境可能不可用，故容错导入）
+try:
+    from utils.single_instance import (
+        SingleInstanceLock,
+        activate_existing_instance,
+        send_file_to_running_instance,
+    )
+except Exception as _e:  # pragma: no cover - 仅在缺少 ctypes.wintypes 等环境触发
+    SingleInstanceLock = None
+    activate_existing_instance = None
+    send_file_to_running_instance = None
+    print(f"单实例模块不可用，已跳过单实例检查: {_e}")
+
+# 保持全局引用，防止锁对象被 GC 回收后 __del__ 提前释放互斥量
+_instance_lock = None
+
+# 使用 Lake View 专属互斥量名与 PID 文件名，避免与同作者的其它工具共用锁而互相阻塞
+_MUTEX_NAME = "LakeView_SingleInstance_Mutex_v1"
+_PID_FILE = "lake_view.pid"
+
+# 入口守门（命令行 / 文件关联双击打开）允许的文档扩展名集合：
+# 通过 _supported_extensions() 惰性获取，单一来源取自 gui.lake_view 内部
+# 的 _HTML_EXTS / _TEXT_EXTS / _IMAGE_EXTS，与主窗体 _classify_doc_kind / open_file
+# 的内部分支完全一致 —— 现支持 PDF / Markdown / TXT / HTML / 图片（含传真 TIFF）。
+# 注意：此处刻意延迟 gui.lake_view 的导入（改为调用时才 import），以避免在
+# 创建 QApplication 之前提前拉起 QtWebEngine 等重型模块。但需如实说明：本文件
+# 顶层仍会因 ``utils.single_instance`` 对 ``gui._qt_compat`` 的依赖而加载 PyQt
+# 基础模块，故 ``--thumbnail-worker`` 子进程"纯 fitz、无 Qt"的目标目前**并未**
+# 完全达成（详见 single_instance 的惰性导入优化项，属既存非阻塞项）。
+
+
+def _supported_extensions() -> tuple:
+    """返回入口守门允许的文档扩展名元组（PDF / Markdown / TXT / HTML / 图片）。
+
+    单一来源：TXT / HTML 与图片扩展名直接复用 ``gui.lake_view`` 内部的
+    ``_TEXT_EXTS`` / ``_HTML_EXTS`` / ``_IMAGE_EXTS``，避免复制常量而日后漂移；
+    因此入口校验放行类型与主窗体内部渲染分支严格一致。
+
+    本函数在调用时才 ``import gui.lake_view``，避免在创建 QApplication 之前
+    提前拉起 QtWebEngine 等重型模块。须如实说明：``viewer.py`` 顶层仍会因
+    ``utils.single_instance`` 对 ``gui._qt_compat`` 的依赖而加载 PyQt 基础模块，
+    因此 ``--thumbnail-worker`` 子进程的"纯 fitz、无 Qt"目标目前未完全达成，
+    待后续将 single_instance 的 Qt 依赖改为惰性导入后彻底解耦（既存非阻塞项）。
+
+    若导入失败（如裁剪运行环境），兜底返回 ``(".pdf", ".md", ".txt")`` 保证基础可用。
+    """
+    base = (".pdf", ".md", ".txt")
+    try:
+        from gui.lake_view import _TEXT_EXTS, _HTML_EXTS, _IMAGE_EXTS
+        return base + tuple(_TEXT_EXTS) + tuple(_HTML_EXTS) + tuple(_IMAGE_EXTS)
+    except Exception:
+        return base
+
+
+def _parse_file_argument() -> str:
+    """
+    解析并校验命令行传入的文档路径（PDF / Markdown / TXT / HTML / 图片，含传真 TIFF）。
+
+    Returns:
+        str: 合法文档的绝对路径；没有命令行参数时返回空串。
+        参数非法时打印原因并退出进程（退出码 1）。
+    """
+    if len(sys.argv) <= 1:
+        return ""
+
+    # 去除可能的引号（Windows双击打开文件时可能会包含引号）
+    potential_filepath = sys.argv[1].strip('"')
+
+    if not os.path.exists(potential_filepath):
+        print(f"文件不存在: {potential_filepath}")
+        sys.exit(1)
+
+    file_ext = os.path.splitext(potential_filepath)[1].lower()
+    supported = _supported_extensions()
+    if file_ext not in supported:
+        print(f"不支持的文件格式\n接收到的文件: {potential_filepath}\n"
+              f"文件扩展名: {file_ext}\n仅支持: {', '.join(sorted(supported))}")
+        sys.exit(1)
+
+    return os.path.abspath(potential_filepath)
+
+
+def _parse_slideshow_args():
+    """解析 ``--slideshow <path> [--page N]`` 放映子进程参数。
+
+    放映以独立进程运行（与主查看器进程互不干扰），因此**不**经过单实例锁；
+    本函数只负责把命令行参数解析成 (路径, 起始页)。
+
+    Returns:
+        tuple: (path, page)；未提供 ``--slideshow`` 或文件非法时 path 为空串。
+        文件非法（不存在 / 不支持格式）时直接 exit(1)。
+    """
+    args = sys.argv[1:]
+    path = ""
+    page = 0
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--slideshow":
+            if i + 1 < len(args):
+                path = args[i + 1].strip('"')
+            i += 2
+        elif a.startswith("--slideshow="):
+            path = a.split("=", 1)[1].strip('"')
+            i += 1
+        elif a == "--page":
+            if i + 1 < len(args):
+                try:
+                    page = int(args[i + 1])
+                except ValueError:
+                    page = 0
+            i += 2
+        elif a.startswith("--page="):
+            try:
+                page = int(a.split("=", 1)[1])
+            except ValueError:
+                page = 0
+            i += 1
+        else:
+            i += 1
+
+    if not path:
+        return ("", 0)
+    if not os.path.exists(path):
+        print(f"放映文件不存在: {path}")
+        sys.exit(1)
+    ext = os.path.splitext(path)[1].lower()
+    # 放映功能仅支持 PDF / Markdown（不放行 HTML / 图片，避免与入口守门混淆）
+    if ext not in (".pdf", ".md"):
+        print("放映不支持的文件格式\n接收到的文件: %s\n文件扩展名: %s\n"
+              "仅支持: %s" % (path, ext, ", ".join(sorted((".pdf", ".md")))))
+        sys.exit(1)
+    return (os.path.abspath(path), max(0, page))
+
+
+def _ensure_single_instance(filepath: str = ""):
+    """
+    获取单实例锁；若已有实例在运行，则把待打开文件交给它并退出当前进程。
+
+    "谁当主实例"完全由 Windows 互斥量决定（内核保证同一时刻只有一个持有者，
+    不存在两个进程同时拿到锁的竞态）；IPC 通道只用于主实例就绪之后接收
+    后续实例传来的文件路径，不作为身份判据。
+
+    Args:
+        filepath: 本次启动携带的 PDF 绝对路径；为空表示只是启动程序。
+    """
+    global _instance_lock
+
+    if SingleInstanceLock is None:
+        return
+
+    try:
+        _instance_lock = SingleInstanceLock(mutex_name=_MUTEX_NAME)
+        # 使用 Lake View 专属 PID 文件，避免与同作者的其它工具互相覆盖
+        # （失效检测启发式依赖该文件，共用会导致误判；真正的准入闸门仍是互斥量）
+        _instance_lock.PID_FILE = _PID_FILE
+        acquired = _instance_lock.acquire()
+    except Exception as e:
+        # 锁机制本身异常时不应阻塞程序启动
+        print(f"单实例锁获取异常，继续启动: {e}")
+        return
+
+    if acquired:
+        # 主实例：IPC 服务端稍后在 run_viewer() 里启动（需要 QApplication 已就绪）
+        return
+
+    # 已有实例在运行：优先把文件交给它，在新标签页中打开（窗口置顶由主实例负责）
+    if filepath and send_file_to_running_instance is not None:
+        try:
+            if send_file_to_running_instance(filepath):
+                sys.exit(0)
+        except Exception as e:
+            print(f"向已运行实例发送文件失败: {e}")
+
+    # 无文件路径、或传递失败：沿用原有行为，激活已有实例后静默退出
+    if activate_existing_instance is not None:
+        try:
+            activate_existing_instance()
+        except Exception:
+            pass
+    sys.exit(0)
+
+
+def release_instance_lock() -> bool:
+    """释放本进程持有的单实例锁（幂等）。
+
+    崩溃对话框在「重新启动程序」时需要在拉起新进程**之前**调用：旧进程一旦
+    还持有 ``LakeView_SingleInstance_Mutex_v1``，新进程就会被判定为第二实例，
+    把参数转发给即将死亡的旧进程后自己退出——表现为「重启无效」。
+
+    Returns:
+        bool: 是否真正释放了互斥量（没有锁 / 已释放过返回 False）。
+    """
+    lock = _instance_lock
+    if lock is not None:
+        try:
+            return bool(lock.release())
+        except Exception:
+            pass
+    try:
+        from utils.single_instance import release_active_lock
+        return release_active_lock()
+    except Exception:
+        return False
+
+
+def _strip_relaunch_wait(argv=None):
+    """剥离内部参数 ``--relaunch-wait <pid>``（崩溃对话框重启用）。
+
+    该参数必须在 :func:`_parse_file_argument` **之前**剥离，否则会被当成
+    待打开文件（既报「文件不存在」，也不在支持扩展名列表里）。
+    它也不出现在任何用户可见的帮助文案中。
+
+    Args:
+        argv: 不含 argv[0] 的参数列表；None 时取 ``sys.argv[1:]``。
+
+    Returns:
+        ``(pid, 剩余参数)``；pid 为 0 表示没有该参数。
+    """
+    items = sys.argv[1:] if argv is None else list(argv)
+    try:
+        from utils.relaunch import parse_relaunch_wait
+    except Exception:
+        return (0, items)
+    return parse_relaunch_wait(items)
+
+
+def main():
+    # 内部参数 --relaunch-wait <pid>（崩溃对话框「重新启动程序」使用）：
+    # 必须最先剥离——早于缩略图子进程路由、放映参数与 _parse_file_argument，
+    # 否则它会被当成待打开文件并报「文件不存在」（.exe / 无扩展名均不受支持）。
+    wait_pid, forwarded_args = _strip_relaunch_wait()
+    if wait_pid:
+        try:
+            sys.argv[1:] = forwarded_args
+        except Exception:
+            pass
+        # 旧进程可能仍持有单实例互斥量：先等它退出（最多 15s）。
+        # 等不到（超时 / 无权限 / 无法打开句柄）一律继续启动，
+        # 绝不把用户卡在「什么都没发生」的状态。
+        try:
+            from utils.relaunch import wait_for_process_exit
+            if not wait_for_process_exit(wait_pid):
+                print(f"[relaunch] 等待旧进程 {wait_pid} 退出超时，继续启动")
+        except Exception as exc:
+            print(f"[relaunch] 等待旧进程失败，继续启动: {exc}")
+
+    # 缩略图预读子进程（--thumbnail-worker）：纯 fitz 无头循环，不加载 Qt。
+    # 必须最先判定，单独路由，绝不经过单实例锁，也不导入 gui 包。
+    if "--thumbnail-worker" in sys.argv:
+        from utils.thumbnail_worker import run_thumbnail_worker
+        sys.exit(run_thumbnail_worker())
+
+    # 放映子进程模式（--slideshow）：独立进程全屏放映。
+    # 必须在 _parse_file_argument / _ensure_single_instance 之前判定，
+    # 否则会被主实例抢走互斥量锁并退出，或把 --slideshow 当成文件路径报错。
+    slideshow_path, start_page = _parse_slideshow_args()
+    if slideshow_path:
+        # 注意：绕过单实例锁，放映进程独立运行，使用独立 AUMID 在任务栏
+        # 显示为 "Lake View 放映进程"。
+        from gui.lake_view import run_viewer
+        run_viewer(slideshow_path, slideshow_mode=True, start_page=start_page)
+        return
+
+    # 先解析命令行参数：单实例检查需要知道本次启动是否有要传递的文件
+    filepath = _parse_file_argument()
+
+    # 单实例检查须在创建 QApplication 之前完成
+    _ensure_single_instance(filepath)
+
+    # 运行查看器
+    from gui.lake_view import run_viewer
+    run_viewer(filepath)
+
+if __name__ == "__main__":
+    main()

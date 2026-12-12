@@ -1,0 +1,13 @@
+[build-system]
+requires = ["maturin>=1.16,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "lakeview_native"
+version = "1.0.0"
+description = "Lake View native PNG encoder (pure Rust deflate, no external DLL)"
+requires-python = ">=3.9"
+
+[tool.maturin]
+module-name = "lakeview_native"
+features = ["pyo3/extension-module"]

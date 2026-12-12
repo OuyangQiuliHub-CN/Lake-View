@@ -1,0 +1,34 @@
+# Lake View 运行时依赖（M 版 / PyQt6 / Windows 11）
+#
+# ⚠️ 许可证提示（发布前务必阅读 docs/发布合规与许可证审查报告.md）：
+#   * PyQt6（含 PyQt6-WebEngine）= GPL-3.0-only 或 Riverbank 商业许可
+#   * PyMuPDF                = AGPL-3.0 或 Artifex 商业许可
+#   ⚠️ AGPL-3.0 与 GPL-3.0 **互不兼容** —— 二者同时存在时，
+#      项目无法用单一开源许可合规分发。闭源发布必须购买两份商业许可。
+#
+# 版本号与构建解释器（D:\App\Python\3.14.7）实际安装版本严格对齐，
+# 保证他人按本文件复现构建时得到同一套依赖（许可证矩阵也随之稳定）。
+
+# ── 界面框架 ──────────────────────────────────────────────────────
+# PyQt6 本身是 GPL-3.0-only（**不是** LGPL —— LGPL 的是 Qt 本体）
+PyQt6==6.11.0
+# HTML/MHTML 网页渲染必需（gui/html_renderer.py + lake_view.spec 的
+# PyQt6.QtWebEngineWidgets），此前漏列
+PyQt6-WebEngine==6.11.0
+
+# ── PDF 处理 ──────────────────────────────────────────────────────
+# AGPL-3.0 或 Artifex 商业许可（闭源发布须购 OEM / Subscription 许可）
+PyMuPDF==1.28.2
+
+# ── 图像 ──────────────────────────────────────────────────────────
+# HEIC / HEIF 解码（utils/image_decode.py + spec 的 _collect_heif_binaries），
+# 此前漏列；实际安装时还须装在**构建解释器**里，否则产物会静默降级无 HEIC
+pillow-heif==1.9.0
+
+# ── 其他 ──────────────────────────────────────────────────────────
+pywin32==312
+charset-normalizer==3.4.7
+
+# 说明：Pillow 由 pillow-heif 间接依赖（MIT-CMU 许可），未单独锁定版本；
+#       PyQt6-sip 由 PyQt6 依赖（双许可，随 PyQt6 商业许可覆盖）。
+#       构建工具（pyinstaller 等）见 requirements-dev.txt。

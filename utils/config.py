@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+配置管理模块
+处理应用程序的配置保存和读取
+"""
+
+import os
+import json
+from datetime import datetime
+from typing import Dict, Any, Optional
+
+class AppConfig:
+    """应用程序配置管理"""
+
+    # ── 放映（PPT 式全屏放映）相关配置 ──
+    DEFAULT_SLIDESHOW_INTERVAL = 6        # 自动翻页间隔默认值（秒）
+    MIN_SLIDESHOW_INTERVAL = 1            # 自动翻页间隔下限（秒）
+    MAX_SLIDESHOW_INTERVAL = 3600         # 自动翻页间隔上限（秒，1 小时）
+
+    def __init__(self):
+        self.config_dir = os.path.join(os.path.expanduser("~"), ".lake_view")
+        self.config_file = os.path.join(self.config_dir, "config.json")
+        self._config = self._load_config()
+
+    @staticmethod
+    def default_settings() -> Dict[str, Any]:
+        """返回全量默认配置（新增键时只需改这一处，加载与重置共用）。"""
+        return {
+            "slideshow_auto_advance": False,  # 放映时是否自动翻页（默认关闭）
+            "slideshow_interval": AppConfig.DEFAULT_SLIDESHOW_INTERVAL,
+            "slideshow_loop": False,          # 放映到末页后是否循环回首页
+            "recent_files": [],               # 最近打开的文件（绝对路径，置顶为最新）
+            # ── 设置对话框「通用」页 ──
+            "auto_fit_on_resize": True,       # 窗口变化时自动调整页面大小
+            "save_recent_files": True,        # 是否保存 / 显示历史文件记录
+            "image_show_folder": True,        # 打开图片时是否列出同文件夹所有图片
+            # 键盘 PageUp/PageDown 是否翻页（菜单「查看 → 通过按键切换页（项）」）。
+            # False 时交回默认行为（例如侧栏/内容区滚动），且两处快捷键全部失效。
+            "keyboard_page_nav": True,
+            # 是否启用 GPU 加速（文档视图 / 图片视图走 OpenGL 视口 + 重绘合成）。
+            # ⚠️ 云母 / 模糊透明效果**不再跟随本键**：它有独立开关
+            # ``blur_transparent``（见下），两者互不依赖。
+            "gpu_acceleration": False,
+            # ── 图形效果（独立于 GPU 加速）──
+            # 「启用模糊透明效果」：是否给窗口挂 DWM 材质（云母 / Acrylic）。
+            # 与「启用 GPU 加速」相互独立：GPU 只决定 OpenGL 视口是否启用。
+            "blur_transparent": True,
+            # 「在全屏模式下禁用模糊透明效果」：**窗口最大化**时关掉材质
+            # （最大化时客户区被系统拉满，材质反而显得脏）。默认开启。
+            "disable_blur_in_fullscreen": True,
+            # 「查看 → 播放实况照片」：动图（GIF/APNG/WebP, 多帧）是否自动播放，
+            # 以及 iPhone 实况照片（HEIC + 同名 MOV）是否允许播放视频。
+            "play_live_photos": True,
+            # ── 设置对话框「系统」页 ──
+            # 空字典 = 尚未在应用内做过选择：设置页会按安装向导的真实关联状态
+            # 初始化（未走安装向导时回落到 PDF / Markdown 默认勾选）。
+            "file_associations": {},
+            # 历史键：自定义 URL 协议已于 2026-12 移除，恒为 False。
+            # 保留键名只为不破坏旧配置文件（读到时会被忽略）。
+            "lakeview_protocol": False,
+        }
+
+    def _load_config(self) -> Dict[str, Any]:
+        """加载配置文件"""
+        default_config = self.default_settings()
+
+        if os.path.exists(self.config_file):
+            try:
+                with open(self.config_file, 'r', encoding='utf-8') as f:
+                    config = json.load(f)
+                    # 合并默认配置
+                    for key, value in default_config.items():
+                        if key not in config:
+                            config[key] = value
+                    return config
+            except Exception:
+                return default_config
+
+        return default_config
+
+    def _save_config(self):
+        """保存配置文件"""
+        os.makedirs(self.config_dir, exist_ok=True)
+        with open(self.config_file, 'w', encoding='utf-8') as f:
+            json.dump(self._config, f, indent=2, ensure_ascii=False)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        """获取配置值"""
+        return self._config.get(key, default)
+
+    def set(self, key: str, value: Any):
+        """设置配置值"""
+        self._config[key] = value
+        self._save_config()
+
+    # ── 放映设置 ──
+    #
+    # 校验策略：写入时夹紧到合法区间，读取时再夹一次
+    # （防止用户手改 config.json 塞入越界值）。
+    # 这里同时有上下限，过长的间隔会让定时器看起来"卡住"。
+
+    @staticmethod
+    def clamp_slideshow_interval(seconds: Any) -> int:
+        """把任意输入夹到合法的自动翻页间隔（秒）
+
+        非法输入（None / 字符串 / 浮点 NaN 等）统一回落到默认值，
+        保证调用方拿到的永远是 [MIN, MAX] 区间内的 int。
+
+        Args:
+            seconds: 期望的间隔秒数
+
+        Returns:
+            int: 夹紧后的秒数
+        """
+        try:
+            value = int(seconds)
+        except (TypeError, ValueError):
+            return AppConfig.DEFAULT_SLIDESHOW_INTERVAL
+        if value < AppConfig.MIN_SLIDESHOW_INTERVAL:
+            return AppConfig.MIN_SLIDESHOW_INTERVAL
+        if value > AppConfig.MAX_SLIDESHOW_INTERVAL:
+            return AppConfig.MAX_SLIDESHOW_INTERVAL
+        return value
+
+    def get_slideshow_interval(self) -> int:
+        """获取放映自动翻页间隔（秒，已夹紧到合法区间）"""
+        raw = self._config.get("slideshow_interval", self.DEFAULT_SLIDESHOW_INTERVAL)
+        return self.clamp_slideshow_interval(raw)
+
+    def set_slideshow_interval(self, seconds: Any):
+        """设置放映自动翻页间隔（秒，越界自动夹紧）"""
+        self._config["slideshow_interval"] = self.clamp_slideshow_interval(seconds)
+        self._save_config()
+
+    def is_slideshow_auto_advance(self) -> bool:
+        """放映时是否自动翻页（默认关闭）"""
+        return bool(self._config.get("slideshow_auto_advance", False))
+
+    def set_slideshow_auto_advance(self, enabled: bool):
+        """设置放映时是否自动翻页"""
+        self._config["slideshow_auto_advance"] = bool(enabled)
+        self._save_config()
+
+    def is_slideshow_loop(self) -> bool:
+        """放映到末页后是否循环回首页"""
+        return bool(self._config.get("slideshow_loop", False))
+
+    def set_slideshow_loop(self, enabled: bool):
+        """设置放映到末页后是否循环回首页"""
+        self._config["slideshow_loop"] = bool(enabled)
+        self._save_config()
+
+    # ── 打印设置（跨会话记住上次选择）──
+    DEFAULT_PRINT_SETTINGS = {
+        "printer": "",          # 上次选择的打印机名（空字符串 = 系统默认）
+        "range_mode": "all",    # all / current / custom
+        "range_text": "",       # 自定义页码范围文本
+        "copies": 1,            # 份数 [1, 999]
+        "orientation": "portrait",  # portrait / landscape
+        "color": "color",       # color / gray
+    }
+
+    def get_print_settings(self) -> Dict[str, Any]:
+        """读取打印设置，缺失/非法项回落到默认值（夹紧）。"""
+        raw = self._config.get("print_settings", {})
+        if not isinstance(raw, dict):
+            raw = {}
+        merged = dict(self.DEFAULT_PRINT_SETTINGS)
+        merged.update(raw)
+        # 夹紧份数
+        try:
+            merged["copies"] = max(1, min(999, int(merged["copies"])))
+        except (TypeError, ValueError):
+            merged["copies"] = 1
+        # 枚举合法性
+        if merged["orientation"] not in ("portrait", "landscape"):
+            merged["orientation"] = "portrait"
+        if merged["color"] not in ("color", "gray"):
+            merged["color"] = "color"
+        if merged["range_mode"] not in ("all", "current", "custom"):
+            merged["range_mode"] = "all"
+        return merged
+
+    def set_print_setting(self, key: str, value: Any):
+        """写入单个打印设置项并落盘。"""
+        raw = self._config.get("print_settings", {})
+        if not isinstance(raw, dict):
+            raw = {}
+        raw[key] = value
+        self._config["print_settings"] = raw
+        self._save_config()
+
+    # ── 通用设置（设置对话框「通用」页）──
+
+    def is_auto_fit_on_resize(self) -> bool:
+        """窗口变化时是否自动调整页面大小（菜单「窗口变化时自动调整页面」）。"""
+        return bool(self._config.get("auto_fit_on_resize", True))
+
+    def set_auto_fit_on_resize(self, enabled: bool):
+        self._config["auto_fit_on_resize"] = bool(enabled)
+        self._save_config()
+
+    def is_save_recent_files(self) -> bool:
+        """是否保存历史文件记录（关闭时开始页列表为空且不再新增记录）。"""
+        return bool(self._config.get("save_recent_files", True))
+
+    def set_save_recent_files(self, enabled: bool):
+        self._config["save_recent_files"] = bool(enabled)
+        self._save_config()
+
+    def is_image_show_folder(self) -> bool:
+        """打开图片时是否把同文件夹下所有图片作为页面列出。"""
+        return bool(self._config.get("image_show_folder", True))
+
+    def set_image_show_folder(self, enabled: bool):
+        self._config["image_show_folder"] = bool(enabled)
+        self._save_config()
+
+    def is_keyboard_page_nav(self) -> bool:
+        """键盘 PageUp/PageDown 是否翻页（菜单「通过按键切换页（项）」，默认开启）。"""
+        return bool(self._config.get("keyboard_page_nav", True))
+
+    def set_keyboard_page_nav(self, enabled: bool):
+        """开关键盘 PageUp/PageDown 翻页（写盘失败由调用方兜底，不影响运行）。"""
+        self._config["keyboard_page_nav"] = bool(enabled)
+        self._save_config()
+
+    # ── 图形设置（设置对话框「系统」页：GPU 加速 + 云母）──
+
+    def is_gpu_acceleration(self) -> bool:
+        """是否启用 GPU 加速（默认关闭；云母效果跟随本开关）。"""
+        return bool(self._config.get("gpu_acceleration", False))
+
+    def set_gpu_acceleration(self, enabled: bool):
+        """启用/关闭 GPU 加速（写盘失败由调用方兜底，不影响运行）。"""
+        self._config["gpu_acceleration"] = bool(enabled)
+        self._save_config()
+
+    # ── 模糊透明（云母 / Acrylic）效果开关 ──
+    #
+    # 与「GPU 加速」**相互独立**：
+    #   * GPU 加速只决定文档 / 图片视口是否走 OpenGL；
+    #   * 模糊透明只决定窗口是否挂 DWM 背景材质。
+    # 两者可以任意组合（例如 GPU 关、材质开）。
+
+    def is_blur_transparent(self) -> bool:
+        """是否启用模糊透明（云母 / Acrylic）效果（默认开启）。
+
+        该开关独立于 :meth:`is_gpu_acceleration`：GPU 加速关闭时，
+        材质效果仍可单独开启。
+        """
+        return bool(self._config.get("blur_transparent", True))
+
+    def set_blur_transparent(self, enabled: bool):
+        """启用/关闭模糊透明效果（写盘失败由调用方兜底，不影响运行）。"""
+        self._config["blur_transparent"] = bool(enabled)
+        self._save_config()
+
+    def is_disable_blur_in_fullscreen(self) -> bool:
+        """F11 全屏时是否禁用模糊透明效果（默认开启）。
+
+        语义（用户 2026-12-12 澄清）：这里的「全屏」= **F11 全屏 /
+        菜单「查看 → 全屏」**（``showFullScreen()``），**不是**窗口最大化。
+        放映模式恒定不显示任何透明模糊效果，不受本键影响。
+        """
+        return bool(self._config.get("disable_blur_in_fullscreen", True))
+
+    def set_disable_blur_in_fullscreen(self, enabled: bool):
+        """设置「全屏时禁用模糊透明效果」（写盘失败由调用方兜底）。"""
+        self._config["disable_blur_in_fullscreen"] = bool(enabled)
+        self._save_config()
+
+    # ── 视觉效果（设置页「视觉效果」分组）───────────────────────────
+    #
+    # 三个开关彼此独立，但**全局模糊透明是总开关**：
+    #   · 全局模糊透明      —— 整个窗口挂 DWM 背景材质（Acrylic）
+    #   · 放映背景模糊透明  —— 放映（--slideshow 子进程）时窗口背景也用材质
+    #   · 查看视图背景模糊透明 —— 文档视图区的**空白处**透出窗口材质
+    # 后两者仅在全局开启时才有意义。
+
+    def is_slideshow_blur_transparent(self) -> bool:
+        """放映时是否启用模糊透明背景（默认关闭，保持放映背景纯色无效果）。"""
+        return bool(self._config.get("slideshow_blur_transparent", False))
+
+    def set_slideshow_blur_transparent(self, enabled: bool):
+        """启用/关闭放映背景模糊透明（写盘失败由调用方兜底）。"""
+        self._config["slideshow_blur_transparent"] = bool(enabled)
+        self._save_config()
+
+    def is_view_blur_transparent(self) -> bool:
+        """文档视图区背景是否透出模糊透明效果（默认开启）。
+
+        指页面**以外**的空白区域透出窗口材质；PDF 页面本身自带白底，
+        不受影响。
+        """
+        return bool(self._config.get("view_blur_transparent", True))
+
+    def set_view_blur_transparent(self, enabled: bool):
+        """启用/关闭查看视图背景模糊透明（写盘失败由调用方兜底）。"""
+        self._config["view_blur_transparent"] = bool(enabled)
+        self._save_config()
+
+    # ── 媒体播放（菜单「查看 → 播放实况照片」）──
+
+    def is_play_live_photos(self) -> bool:
+        """是否允许播放动图与实况照片视频（默认开启）。
+
+        Returns:
+            bool: True 表示打开动图时自动播放、实况照片允许播放视频。
+        """
+        return bool(self._config.get("play_live_photos", True))
+
+    def set_play_live_photos(self, enabled: bool):
+        """开/关动图与实况照片播放（写盘失败由调用方兜底，不影响运行）。"""
+        self._config["play_live_photos"] = bool(enabled)
+        self._save_config()
+
+    # ── 系统设置（设置对话框「系统」页）──
+
+    def get_file_associations(self) -> Dict[str, bool]:
+        """返回 ``{扩展名: 是否关联}``；非法数据回落到空字典。"""
+        raw = self._config.get("file_associations", {})
+        if not isinstance(raw, dict):
+            return {}
+        return {k: bool(v) for k, v in raw.items()
+                if isinstance(k, str) and k.startswith(".")}
+
+    def set_file_associations(self, associations: Dict[str, bool]):
+        self._config["file_associations"] = {
+            str(k): bool(v) for k, v in dict(associations).items()}
+        self._save_config()
+
+    def reset_to_defaults(self):
+        """重置为默认配置"""
+        self._config = self.default_settings()
+        self._save_config()
+
+    # ── 最近文件（开始页「最近」列表数据源）──
+    MAX_RECENT_FILES = 20
+
+    def get_recent_files(self) -> list:
+        """返回最近打开的文件列表（绝对路径，最新在前）。
+
+        关闭「保存历史文件记录」后直接返回空列表，开始页随之显示「暂无最近文件」；
+        调用方（开始页）应自行剔除已不存在的文件。
+        """
+        if not self.is_save_recent_files():
+            return []
+        raw = self._config.get("recent_files", [])
+        if not isinstance(raw, list):
+            return []
+        result = []
+        for item in raw:
+            if isinstance(item, str) and item and item not in result:
+                result.append(item)
+        return result
+
+    def add_recent_file(self, path: str):
+        """记录一个最近打开的文件：绝对化、去重、置顶、限长、落盘。"""
+        if not path or not self.is_save_recent_files():
+            return
+        try:
+            abspath = os.path.abspath(path)
+        except Exception:
+            abspath = path
+        recents = self.get_recent_files()
+        recents = [p for p in recents if p != abspath]
+        recents.insert(0, abspath)
+        if len(recents) > self.MAX_RECENT_FILES:
+            recents = recents[:self.MAX_RECENT_FILES]
+        self._config["recent_files"] = recents
+        self._save_config()
+
+    def clear_recent_files(self):
+        """清空最近文件列表并落盘。"""
+        self._config["recent_files"] = []
+        self._save_config()

@@ -1,0 +1,847 @@
+# -*- coding: utf-8 -*-
+"""设置对话框：通用 / 系统（文件关联与协议） / 关于 三个页签。
+
+设计要点
+--------
+* 纯平面 2D 原生控件，无阴影、渐变、动画等特效。
+* **所有配置写入都集中在 :meth:`SettingsDialog.apply_changes`**：只有点
+  「应用」或「确定」才落盘；切换页签、点「取消」或直接关闭窗口均不写入。
+* 文件关联的注册表写入统一交给
+  ``utils.file_association.build_association_plan``（纯函数）+ ``apply_association_plan``
+  （唯一写 HKCU 的入口）。验证阶段可对后者做 mock，不产生系统级变更。
+* 本模块只依赖 ``gui._qt_compat``，与 PyQt5 / PyQt6 双兼容。
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Dict, Optional
+
+from gui._qt_compat import (
+    QApplication,
+    QCheckBox,
+    QDialog,
+    QDialogButtonBox,
+    QGroupBox,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPalette,
+    QPushButton,
+    QScrollArea,
+    QTabWidget,
+    QTimer,
+    QVBoxLayout,
+    QWidget,
+    Qt,
+    pyqtSignal,
+)
+
+from utils import file_association
+from utils.config import AppConfig
+from utils.version import VERSION_STRING
+
+# 打开「Windows 设置 > 默认应用」中本程序的开关页（M 版 PyQt6，保留 PyQt5 回退）
+try:
+    from PyQt6.QtCore import QUrl
+    from PyQt6.QtGui import QDesktopServices
+except ImportError:  # pragma: no cover - PyQt5 兜底
+    from PyQt5.QtCore import QUrl
+    from PyQt5.QtGui import QDesktopServices
+
+# Qt6 把标准按钮 / 消息框按钮收进子枚举；Qt5 挂在类顶层，统一取一次。
+try:
+    _BB = QDialogButtonBox.StandardButton
+except AttributeError:  # pragma: no cover - PyQt5 兜底
+    _BB = QDialogButtonBox
+try:
+    _MB = QMessageBox.StandardButton
+except AttributeError:  # pragma: no cover - PyQt5 兜底
+    _MB = QMessageBox
+
+# Qt6 把 QPalette.ColorRole 收进子枚举（QPalette.ColorRole.Window）；Qt5 直接挂
+# 在 QPalette 顶层（QPalette.Window）。统一取一次「Window」角色，供系统页背景填充，
+# 兼容两套运行环境。
+try:
+    _PAL_WINDOW = QPalette.ColorRole.Window
+except AttributeError:  # pragma: no cover - PyQt5 兜底
+    _PAL_WINDOW = QPalette.Window
+
+
+def _log(message):
+    """写文件日志（绝不向 stdout 输出，绝不抛异常）。
+
+    与 ``gui/thumbnail_service.py`` 的 ``_log`` 同一套约定：windowed 打包下
+    stdout 可能为 None，调试文本一律走 ``utils.boot_log.write_log`` 落盘。
+    """
+    try:
+        from utils.boot_log import write_log
+        write_log("[settings] %s" % message)
+    except Exception:
+        pass
+
+
+class SettingsDialog(QDialog):
+    """Lake View 设置对话框（三个页签 + 确定 / 取消 / 应用）。"""
+
+    # GPU 能力探测在工作线程完成，用信号把结果排队回主线程再改控件
+    # （跨线程直接改 QWidget 会崩，QTimer 也只能在 GUI 线程用）。
+    gpu_caps_ready = pyqtSignal(object)
+
+    def __init__(self, viewer: QWidget, parent: Optional[QWidget] = None):
+        super().__init__(parent)
+        self.viewer = viewer
+        self.config = getattr(viewer, "config", None) or AppConfig()
+        self._assoc_checks: Dict[str, QCheckBox] = {}
+        self._apply_button: Optional[QPushButton] = None
+        self._gpu_caps = None
+        self._gpu_caps_thread = None
+        self._gpu_probe_done = False
+        self._build_ui()
+        self._load_settings()
+        # 系统页初始勾选态快照：只有与快照存在差异时才生成关联计划并写 HKCU，
+        # 用户仅改「通用」页时完全不触碰注册表。应用成功后刷新快照。
+        self._assoc_snapshot = self._association_state()
+        # 在 _load_settings 之后连接信号：避免载入初始勾选态时误触发
+        # _on_setting_changed 把「应用」按钮提前置为可用（初始应禁用）。
+        self._connect_setting_signals()
+        self.setWindowTitle("设置")
+        self.setMinimumSize(520, 460)
+        self.resize(560, 520)
+        # 异步探测显卡能力（绝不阻塞 UI）；结果经信号回到主线程更新文案。
+        self.gpu_caps_ready.connect(self._on_gpu_caps_ready)
+        self._start_gpu_caps_probe()
+
+    # ── 窗口定位 ──────────────────────────────────────────────
+
+    def showEvent(self, event):
+        """显示时按**父窗口中心**定位，并夹取到屏幕可视区内。
+
+        为什么必须显式定位：``QDialog`` 带 parent 时由窗口管理器自行决定位置，
+        在 Windows 上经常把对话框丢到屏幕下方或边缘（用户报"设置页打开总是朝下"）。
+        这里按父窗口中心对齐，再用 ``availableGeometry()`` 夹取，保证：
+          * 父窗口在屏幕中央 → 对话框也在中央；
+          * 父窗口贴边/最小化 → 对话框仍完整落在可视区内，不被裁掉。
+
+        注意用 ``frameGeometry()``（含窗口边框）而不是 ``geometry()``（客户区）：
+        Qt 的 ``QDialog::adjustPosition()`` 夹的是**客户区**，按客户区算会让
+        frame 溢出屏幕 2px。
+
+        ⚠️ 必须**延后一拍**再定位：``QDialog::adjustPosition()`` 会在 show
+        期间自行调整一次位置，那一刻 ``frameGeometry()`` 还没稳定（边框尺寸、
+        阴影都未定），立即用它算「边框与客户区的偏移」会算错——真机实测
+        中心偏差 29px、底部溢出可用区 12px。延到事件循环下一拍，窗口尺寸与
+        边框已定，再定位才准确。
+        """
+        super().showEvent(event)
+        QTimer.singleShot(0, self._center_on_parent)
+
+    def _center_on_parent(self) -> None:
+        """把对话框对齐到父窗口中心，并夹取进屏幕可用区域。"""
+        try:
+            avail = self.screen().availableGeometry()
+        except Exception:  # noqa: BLE001 - 拿不到屏幕就用父窗口所在屏幕兜底
+            try:
+                avail = QApplication.primaryScreen().availableGeometry()
+            except Exception:  # noqa: BLE001
+                return
+        parent = self.parentWidget()
+        if parent is not None:
+            anchor = parent.frameGeometry().center()
+        else:
+            anchor = avail.center()
+
+        # 第一次粗定位，再按 frame 与客户区的偏移精确校正
+        self.move(anchor.x(), anchor.y())
+        try:
+            QApplication.processEvents()
+        except Exception:  # noqa: BLE001 - 无事件循环时忽略
+            pass
+
+        frame = self.frameGeometry()
+        width = frame.width()
+        height = frame.height()
+        # 期望中心 = 父窗口中心，按可用区夹取（保证 frame 完整可见）
+        target_x = min(max(anchor.x(), avail.left() + width // 2),
+                       avail.right() - width // 2)
+        target_y = min(max(anchor.y(), avail.top() + height // 2),
+                       avail.bottom() - height // 2)
+        # frame 左上角与客户区左上角的偏移（窗口边框宽度）
+        offset_x = frame.x() - self.geometry().x()
+        offset_y = frame.y() - self.geometry().y()
+        self.move(target_x - width // 2 - offset_x,
+                  target_y - height // 2 - offset_y)
+        try:
+            QApplication.processEvents()
+        except Exception:  # noqa: BLE001
+            pass
+        # 二次校正：move 之后 frame 可能又被 WM 微调，再按实际 frame 对齐一次
+        frame2 = self.frameGeometry()
+        dx = frame2.center().x() - target_x
+        dy = frame2.center().y() - target_y
+        if dx or dy:
+            self.move(self.x() - dx, self.y() - dy)
+
+    # ── 界面构建 ──────────────────────────────────────────────
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(10, 10, 10, 10)
+        root.setSpacing(8)
+
+        self.tabs = QTabWidget(self)
+        self.tabs.addTab(self._build_general_tab(), "通用")
+        self.tabs.addTab(self._build_system_tab(), "系统")
+        self.tabs.addTab(self._build_about_tab(), "关于")
+        root.addWidget(self.tabs, 1)
+
+        buttons = QDialogButtonBox(
+            _BB.Ok | _BB.Cancel | _BB.Apply, Qt.Orientation.Horizontal, self)
+        apply_btn = buttons.button(_BB.Apply)
+        self._apply_button = apply_btn
+        if apply_btn is not None:
+            apply_btn.setText("应用")
+            apply_btn.clicked.connect(self.apply_changes)
+            # 初始禁用：未改动任何设置前「应用」不可用；任一控件变化后由
+            # _on_setting_changed 启用，应用成功后由 apply_changes 重新置灰。
+            apply_btn.setEnabled(False)
+        ok_btn = buttons.button(_BB.Ok)
+        if ok_btn is not None:
+            ok_btn.setText("确定")
+        cancel_btn = buttons.button(_BB.Cancel)
+        if cancel_btn is not None:
+            cancel_btn.setText("取消")
+        buttons.accepted.connect(self._on_accepted)
+        buttons.rejected.connect(self.reject)
+        root.addWidget(buttons)
+
+    def _build_general_tab(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(12)
+
+        self.auto_fit_check = QCheckBox("窗口变化时自动调整页面大小", page)
+        self.save_recent_check = QCheckBox("保存历史文件记录", page)
+        self.image_folder_check = QCheckBox(
+            "打开图片时显示同文件夹下的所有图片", page)
+        layout.addWidget(self.auto_fit_check)
+        layout.addWidget(self.save_recent_check)
+        layout.addWidget(self.image_folder_check)
+
+        clear_button = QPushButton("删除已记录的历史文件列表", page)
+        clear_button.setFixedWidth(220)
+        clear_button.clicked.connect(self._clear_recent_files)
+        layout.addWidget(clear_button)
+
+        note = QLabel(
+            "关闭「保存历史文件记录」后，开始页不再显示最近打开的文件；\n"
+            "「打开图片时显示同文件夹下的所有图片」关闭后，图片只作为单独一页显示。",
+            page)
+        note.setWordWrap(True)
+        note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        layout.addWidget(note)
+        layout.addStretch(1)
+        return page
+
+    def _build_system_tab(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(8)
+
+        intro = QLabel(
+            "以下是 Lake View 支持的文件类型，勾选后下次打开被勾选类型的文件将使用 Lake View。",
+            page)
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        layout.addWidget(self._build_gpu_group(page))
+
+        # 列表区背景修复（v2，避免洗白勾选框）：
+        # 早期用样式表 background-color: palette(window) 会**向下继承**给滚动区
+        # 内的每个 QCheckBox，把勾选框指示器染成浅灰、在浅灰背景上几乎不可见。
+        # 现改为「只填窗口色、不向子控件继承」的 palette 方案：
+        #   * 滚动区视口用 setAutoFillBackground + _PAL_WINDOW 填 Window 色，
+        #     修掉原来的黑视口，同时不写会继承的 background-color 样式表；
+        #   * 容器 QWidget 同样用 setAutoFillBackground + _PAL_WINDOW；
+        #   * QGroupBox 默认透明，会透出容器的 Window 色（不会黑），标题深色文字正常。
+        # 这样既修复了黑底，又不污染后代控件的背景。
+        scroll = QScrollArea(page)
+        scroll.setWidgetResizable(True)
+        scroll.setStyleSheet("QScrollArea{border: none;}")
+        scroll.viewport().setAutoFillBackground(True)
+        scroll.viewport().setBackgroundRole(_PAL_WINDOW)
+        container = QWidget(scroll)
+        container.setAutoFillBackground(True)
+        container.setBackgroundRole(_PAL_WINDOW)
+        container_layout = QVBoxLayout(container)
+        container_layout.setContentsMargins(4, 4, 4, 4)
+        container_layout.setSpacing(10)
+
+        # 只列出「可注册为默认打开方式」的非图片类型（ASSOCIATION_EXTENSIONS）。
+        # 图片不注册默认打开方式，故不进勾选列表；按分组排版时跳过没有可勾选项
+        # 的分组，避免出现“位图与照片 / 矢量与其他图像”这类空标题。
+        by_group: Dict[str, list] = {}
+        for ext, desc, group in file_association.EXTENSION_CATALOG:
+            if ext not in file_association.ASSOCIATION_EXTENSIONS:
+                continue
+            by_group.setdefault(group, []).append((ext, desc))
+        for group in file_association.GROUP_ORDER:
+            items = by_group.get(group)
+            if not items:
+                continue
+            box = QGroupBox(group, container)
+            box_layout = QVBoxLayout(box)
+            box_layout.setSpacing(2)
+            for ext, desc in items:
+                check = QCheckBox("%s    %s" % (ext, desc), box)
+                box_layout.addWidget(check)
+                self._assoc_checks[ext] = check
+            container_layout.addWidget(box)
+
+        image_note = QLabel(
+            "图片文件不注册为默认打开方式；如需用本程序查看，"
+            "可在资源管理器「打开方式」中选择。", container)
+        image_note.setWordWrap(True)
+        image_note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        container_layout.addWidget(image_note)
+
+        settings_button = QPushButton(
+            "在 Windows 设置中管理本程序的文件类型与链接开关", container)
+        settings_button.clicked.connect(self._open_windows_default_apps)
+        container_layout.addWidget(settings_button)
+
+        container_layout.addStretch(1)
+        scroll.setWidget(container)
+        layout.addWidget(scroll, 1)
+
+        hint = QLabel(
+            "安装向导只会注册你在向导中勾选的类型（PDF / MD 默认勾选，TXT 与网页需自行选择）；"
+            "此处勾选后同样注册为当前用户（HKCU）的默认打开方式，取消勾选会撤销本程序写入的关联。\n"
+            "Windows 的「可打开网站的应用」页只显示 MSIX 包注册的应用，"
+            "传统安装包无法加入该页。",
+            page)
+        hint.setWordWrap(True)
+        hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        layout.addWidget(hint)
+        return page
+
+    def _build_gpu_group(self, page: QWidget) -> QWidget:
+        """构建「图形」分组：GPU 加速复选框 + 模糊透明开关 + 能力状态说明。
+
+        说明文案由异步探测结果驱动（检测中 / 不支持 DX11 / 支持 DX11 但无云母 /
+        全部可用），探测期间显示「正在检测显卡能力…」，绝不阻塞界面。
+
+        「启用模糊透明效果」与「启用 GPU 加速」**相互独立**：
+        前者只管窗口背景材质（云母 / Acrylic），后者只管 OpenGL 视口渲染。
+        """
+        group = QGroupBox("图形", page)
+        layout = QVBoxLayout(group)
+        layout.setSpacing(6)
+
+        self.gpu_check = QCheckBox("启用 GPU 加速", group)
+        # 探测完成前先按配置显示勾选态，但**禁用**，避免用户在未知能力时误开
+        self.gpu_check.setChecked(bool(self.config.is_gpu_acceleration()))
+        self.gpu_check.setEnabled(False)
+        layout.addWidget(self.gpu_check)
+
+        # ── 模糊透明（云母 / Acrylic）独立开关 ──
+        self.blur_check = QCheckBox("启用模糊透明效果", group)
+        self.blur_check.setChecked(bool(self.config.is_blur_transparent()))
+        # 该开关与 GPU 探测结果无关（材质只需要 Win11 + dwmapi），故**始终可用**
+        self.blur_check.setEnabled(True)
+        self.blur_check.setToolTip(
+            "为窗口挂载 DWM 背景材质（云母 / Acrylic）。\n"
+            "与「启用 GPU 加速」相互独立：关闭 GPU 加速不影响本项。")
+        layout.addWidget(self.blur_check)
+
+        # ── 最大化时禁用模糊透明 ──
+        self.fullscreen_blur_check = QCheckBox(
+            "在全屏模式下禁用模糊透明效果", group)
+        self.fullscreen_blur_check.setChecked(
+            bool(self.config.is_disable_blur_in_fullscreen()))
+        self.fullscreen_blur_check.setEnabled(True)
+        self.fullscreen_blur_check.setToolTip(
+            "窗口最大化时关掉背景材质（最大化后客户区被拉满，材质反而显得脏）。\n"
+            "注意：这里的「全屏」指**窗口最大化**，不是放映模式；\n"
+            "放映模式恒定不显示任何透明模糊效果。")
+        layout.addWidget(self.fullscreen_blur_check)
+
+        self.gpu_status_label = QLabel("正在检测显卡能力…", group)
+        self.gpu_status_label.setWordWrap(True)
+        self.gpu_status_label.setStyleSheet(
+            "QLabel{color:#666666;font-size:12px;}")
+        layout.addWidget(self.gpu_status_label)
+
+        # 诚实边界：解码无法 GPU 化，不能宣传成「全部 GPU 化」
+        note = QLabel(
+            "开启后：文档页与图片的缩放采样、重绘合成改由 GPU（OpenGL 纹理）完成；"
+            "侧栏缩略图的 JPEG/PNG 解码与预缩放仍由 CPU 线程池处理（图片解码无法 "
+            "GPU 化）。云母背景需要 DirectX 12 且 Windows 11。", group)
+        note.setWordWrap(True)
+        note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        layout.addWidget(note)
+        return group
+
+    def _start_gpu_caps_probe(self) -> None:
+        """异步探测显卡能力；任何异常都降级为「不可用」，不影响对话框。"""
+        try:
+            from utils.gpu_caps import detect_async
+        except Exception as exc:  # noqa: BLE001
+            _log("导入 GPU 能力探测失败: %r" % (exc,))
+            self._on_gpu_caps_ready(None)
+            return
+        try:
+            # 回调在工作线程执行：只做 emit（Qt 会自动排队到主线程槽）
+            self._gpu_caps_thread = detect_async(
+                lambda caps: self._emit_gpu_caps(caps))
+        except Exception as exc:  # noqa: BLE001
+            _log("启动 GPU 能力探测失败: %r" % (exc,))
+            self._on_gpu_caps_ready(None)
+
+    def _emit_gpu_caps(self, caps) -> None:
+        """工作线程回调：把结果用信号送回主线程（对象已删除时静默丢弃）。"""
+        try:
+            self.gpu_caps_ready.emit(caps)
+        except Exception:
+            # 对话框已销毁（RuntimeError: wrapped C/C++ object deleted）
+            pass
+
+    def _is_alive(self) -> bool:
+        """对话框的 C++ 对象是否仍然存在（销毁后禁止再碰控件）。"""
+        try:
+            from PyQt6 import sip
+            return not sip.isdeleted(self)
+        except Exception:
+            pass
+        try:
+            from PyQt5 import sip  # type: ignore[no-redef]
+            return not sip.isdeleted(self)
+        except Exception:
+            return True
+
+    def _on_gpu_caps_ready(self, caps) -> None:
+        """主线程槽：按能力结果更新复选框可用性与说明文案。"""
+        if not self._is_alive():
+            return
+        self._gpu_probe_done = True
+        self._gpu_caps = caps
+        try:
+            self._apply_gpu_caps_to_ui(caps)
+        except RuntimeError:
+            # 控件已被销毁（对话框正在关闭）：忽略
+            pass
+
+    def _set_gpu_check_checked(self, checked: bool) -> None:
+        """程序化改写 GPU 复选框勾选态（屏蔽 toggled，避免误标 dirty）。"""
+        try:
+            self.gpu_check.blockSignals(True)
+            try:
+                self.gpu_check.setChecked(bool(checked))
+            finally:
+                self.gpu_check.blockSignals(False)
+        except RuntimeError:
+            pass
+
+    def _apply_gpu_caps_to_ui(self, caps) -> None:
+        """把能力快照映射为「复选框可用性 + 一行说明」（四态文案）。"""
+        if caps is None:
+            # 探测失败 / 模块不可用：明确告知降级，禁止勾选（保持 CPU 渲染）
+            self.gpu_check.setEnabled(False)
+            self._set_gpu_check_checked(False)
+            self.gpu_status_label.setText(
+                "无法检测当前显卡能力，GPU 加速不可用（继续使用 CPU 渲染）")
+            self.gpu_status_label.setToolTip("")
+            return
+        d3d_ok = bool(getattr(caps, "d3d11_ok", False))
+        mica_ok = bool(getattr(caps, "mica_ok", False))
+        level = getattr(caps, "d3d11_text", None) or "未知"
+        build = getattr(caps, "win_build_text", None) or "未知"
+        reason = getattr(caps, "reason", "") or ""
+        if not d3d_ok:
+            # 不支持 DX11：置灰 + 保持未勾选，并给出具体 feature level
+            self.gpu_check.setEnabled(False)
+            self._set_gpu_check_checked(False)
+            self.gpu_status_label.setText(
+                "当前显卡不支持 DirectX 11（检测到 feature level %s），"
+                "无法启用 GPU 加速" % level)
+        elif not mica_ok:
+            self.gpu_check.setEnabled(True)
+            self.gpu_status_label.setText(
+                "已支持 DirectX %s；云母效果需要 DirectX 12 与 Windows 11，"
+                "当前不可用，仅启用 GPU 渲染" % level)
+        else:
+            self.gpu_check.setEnabled(True)
+            self.gpu_status_label.setText(
+                "DirectX %s / DirectX 12 / Windows 11 build %s："
+                "GPU 加速与云母效果均可用" % (level, build))
+        # 探测详情（含失败原因）放进 tooltip，不污染规定文案
+        try:
+            self.gpu_status_label.setToolTip(reason)
+        except RuntimeError:
+            pass
+
+    def _apply_gpu_setting(self) -> None:
+        """把「启用 GPU 加速」写入配置并**立即生效**（不重启）。
+
+        * 复选框被置灰（显卡不支持 DX11）时一律按关闭处理；
+        * 主窗口应用失败（例如 QOpenGLWidget 创建/替换视口失败）时立即回滚
+          勾选态与配置，避免出现「界面显示已开启、实际仍是 CPU」的假象；
+        * **把本页异步探测到的能力快照一并传下去**：否则主窗口会在主线程再同步
+          探测一次（冷启实测约 169ms，点「应用」会卡一下），而且可能与本页文案
+          所依据的结论不一致。
+        """
+        try:
+            desired = bool(self.gpu_check.isChecked()) and \
+                bool(self.gpu_check.isEnabled())
+        except RuntimeError:
+            return
+        try:
+            self.config.set_gpu_acceleration(desired)
+        except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+            _log("保存 GPU 加速设置失败: %r" % (exc,))
+        apply_fn = getattr(self.viewer, "apply_gpu_acceleration", None)
+        if not callable(apply_fn):
+            return
+        actual = False
+        try:
+            caps = getattr(self, "_gpu_caps", None)
+            if caps is not None:
+                try:
+                    actual = bool(apply_fn(desired, caps=caps))
+                except TypeError:
+                    # 老签名 / 测试替身只接受一个参数：退回位置调用
+                    actual = bool(apply_fn(desired))
+            else:
+                actual = bool(apply_fn(desired))
+        except Exception as exc:  # noqa: BLE001
+            _log("应用 GPU 加速失败: %r" % (exc,))
+            actual = False
+        if desired and not actual:
+            self._set_gpu_check_checked(False)
+            try:
+                self.config.set_gpu_acceleration(False)
+            except Exception:
+                pass
+
+    def _apply_blur_settings(self) -> None:
+        """把「模糊透明」两个开关写入配置并让主窗口立即生效（不重启）。
+
+        与「启用 GPU 加速」完全解耦：
+          * 「启用模糊透明效果」→ 开关式：开 = 挂材质，关 = 撤材质；
+          * 「在全屏模式下禁用模糊透明效果」→ 状态式：影响窗口最大化时的材质。
+        """
+        try:
+            blur = bool(self.blur_check.isChecked())
+            fullscreen = bool(self.fullscreen_blur_check.isChecked())
+        except RuntimeError:
+            return
+        try:
+            self.config.set_blur_transparent(blur)
+        except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+            _log("保存模糊透明设置失败: %r" % (exc,))
+        try:
+            self.config.set_disable_blur_in_fullscreen(fullscreen)
+        except Exception as exc:  # noqa: BLE001
+            _log("保存全屏禁用模糊透明设置失败: %r" % (exc,))
+        apply_fn = getattr(self.viewer, "apply_blur_transparent", None)
+        if not callable(apply_fn):
+            return
+        try:
+            apply_fn(blur)
+        except Exception as exc:  # noqa: BLE001
+            _log("应用模糊透明设置失败: %r" % (exc,))
+
+    def _open_windows_default_apps(self) -> None:
+        """打开 Windows 设置中本程序的默认应用页（文件类型 + 链接类型开关）。
+
+        使用显式 AUMID 深链，避免用户自己在设置里翻找；系统页面的开关由用户
+        自行控制，本程序不写 UserChoice（该键带哈希校验，强写会被 Windows 重置）。
+        """
+        url = ("ms-settings:defaultapps?registeredAppUserModelId="
+               "lakeview.viewer.1")
+        try:
+            QDesktopServices.openUrl(QUrl(url))
+        except Exception as exc:
+            _log("打开默认应用设置失败: %r" % exc)
+            QMessageBox.information(
+                self, "打开系统设置失败",
+                "无法自动打开设置页面，请手动进入：\n"
+                "设置 > 应用 > 默认应用 > Lake View")
+
+    def _build_about_tab(self) -> QWidget:
+        page = QWidget(self)
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(18, 18, 18, 18)
+        label = QLabel(
+            "<h3>Lake View</h3>"
+            "<p>%s</p>"
+            "<p>桌面文档查看器，支持 PDF、Markdown、TXT 文本文档、HTML/MHTML 网页"
+            "以及 PNG/JPEG/BMP/GIF/TIFF/WebP/SVG/ICO/HEIC 等常见图片格式；"
+            "GIF/APNG/WebP 动图可直接播放，iPhone 实况照片（HEIC 同名 MOV）"
+            "可在「查看 → 播放实况照片」中播放。</p>"
+            "<p>© 2026 OuyangQiuli</p>"
+            "<p><b>文件关联</b><br>"
+            "在「系统」页勾选需要由本程序打开的文档类型；"
+            "勾选后写入当前用户（HKCU）的默认打开方式，取消勾选即撤销。</p>"
+            % VERSION_STRING, page)
+        label.setWordWrap(True)
+        label.setTextFormat(Qt.TextFormat.RichText)
+        label.setAlignment(Qt.AlignmentFlag.AlignTop)
+        layout.addWidget(label)
+        layout.addStretch(1)
+        return page
+
+    # ── 读取 / 应用 ────────────────────────────────────────────
+
+    def _load_settings(self) -> None:
+        """只读地把配置载入控件；本方法绝不写盘。"""
+        self.auto_fit_check.setChecked(self.config.is_auto_fit_on_resize())
+        self.save_recent_check.setChecked(self.config.is_save_recent_files())
+        self.image_folder_check.setChecked(self.config.is_image_show_folder())
+        self.blur_check.setChecked(bool(self.config.is_blur_transparent()))
+        self.fullscreen_blur_check.setChecked(
+            bool(self.config.is_disable_blur_in_fullscreen()))
+        associations = self.config.get_file_associations()
+        # 只读快照：各扩展名**实际生效**的默认程序是否指向本程序（含 Win10/11 的
+        # UserChoice）。config 里没有记录的扩展名（例如早于「加入 TXT」那次写入的
+        # 旧配置字典）以它为准，否则「已由本程序打开、只是 ProgID 是
+        # Applications\view.exe」的扩展名会被错误显示为未勾选。
+        # 注意：应用设置时会把全部扩展名写进 config，因此「config 缺某个键」确实
+        # 只表示该类型尚未被本页决策过，用生效态初始化是正确且无损的。
+        # 只读一次，避免逐项重复读注册表。
+        effective_state: Dict[str, bool] = {}
+        if any(ext not in associations for ext in self._assoc_checks):
+            try:
+                effective_state = file_association.read_effective_associations()
+                # 一个都没有指向我们 => 没走安装向导，按默认勾选处理
+                if not any(effective_state.values()):
+                    effective_state = {}
+            except Exception:
+                effective_state = {}
+        for ext, check in self._assoc_checks.items():
+            if ext in associations:
+                checked = bool(associations[ext])
+            elif associations:
+                checked = bool(effective_state.get(ext, False))
+            else:
+                checked = bool(effective_state.get(
+                    ext, ext in file_association.DEFAULT_ENABLED_EXTENSIONS))
+            check.setChecked(checked)
+
+    def apply_changes(self) -> None:
+        """把控件状态写入配置并同步到主窗口（唯一落盘路径）。
+
+        应用成功后重置 dirty 标记：重新禁用「应用」按钮，直到下次再有设置
+        变化才会再次启用。不改变注册表写入逻辑（仍只在确有差异时写 HKCU）。
+        """
+        self._apply_general_settings()
+        self._apply_association_settings()
+        self._apply_gpu_setting()
+        self._apply_blur_settings()
+        if self._apply_button is not None:
+            self._apply_button.setEnabled(False)
+
+    def _connect_setting_signals(self) -> None:
+        """把全部设置控件连到 :meth:`_on_setting_changed`。
+
+        必须在 ``_load_settings`` 之后调用：载入初始勾选态会给控件赋值并触发
+        ``toggled``，若先连接会把「应用」按钮提前置为可用（初始应禁用）。
+
+        任一控件变化即视为「脏」，启用「应用」；点「应用 / 确定」落盘后由
+        ``apply_changes`` 重新置灰。
+        """
+        targets = [
+            self.auto_fit_check,
+            self.save_recent_check,
+            self.image_folder_check,
+        ]
+        gpu_check = getattr(self, "gpu_check", None)
+        if gpu_check is not None:
+            targets.append(gpu_check)
+        blur_check = getattr(self, "blur_check", None)
+        if blur_check is not None:
+            targets.append(blur_check)
+        fullscreen_blur_check = getattr(self, "fullscreen_blur_check", None)
+        if fullscreen_blur_check is not None:
+            targets.append(fullscreen_blur_check)
+        targets.extend(self._assoc_checks.values())
+        for widget in targets:
+            try:
+                widget.toggled.connect(self._on_setting_changed)
+            except Exception:
+                pass
+
+    def _on_setting_changed(self, *_args) -> None:
+        """任一设置控件变化（dirty 标记）：启用「应用」按钮。"""
+        if self._apply_button is not None:
+            self._apply_button.setEnabled(True)
+
+    def _apply_general_settings(self) -> None:
+        auto_fit = bool(self.auto_fit_check.isChecked())
+        self.config.set_auto_fit_on_resize(auto_fit)
+        self.viewer.auto_fit_on_resize = auto_fit
+        action = getattr(self.viewer, "fit_to_window_auto_action", None)
+        if action is not None:
+            action.blockSignals(True)
+            try:
+                action.setChecked(auto_fit)
+            finally:
+                action.blockSignals(False)
+
+        save_recent = bool(self.save_recent_check.isChecked())
+        self.config.set_save_recent_files(save_recent)
+        if not save_recent:
+            self._refresh_start_pages()
+
+        show_folder = bool(self.image_folder_check.isChecked())
+        self.config.set_image_show_folder(show_folder)
+        self._apply_image_folder_setting(show_folder)
+
+    def _association_state(self):
+        """返回系统页当前勾选态快照 ``(扩展名字典, 协议开关)``。"""
+        associations = {ext: bool(check.isChecked())
+                        for ext, check in self._assoc_checks.items()}
+        # 第二个元素是历史遗留的「协议开关」占位：自定义 URL 协议已于
+        # 2026-12 移除，恒为 False（保持元组形状，调用方无需改动）。
+        return (associations, False)
+
+    def _apply_association_settings(self) -> None:
+        """同步系统页到 HKCU：快照收敛 + 只读一致性检查自愈。
+
+        * 界面有变化 → 直接生成计划并应用（不额外依赖只读检查）。
+        * 界面无变化 → 先只读核对注册表实际态：全部一致则 0 次写入；
+          存在漂移（上次写入失败 / 外部程序改回 / 手改 config）则生成
+          计划自愈，避免「config 说已关联、注册表其实没有」永远修不回来。
+        * 计划项按「期望 != 实际」过滤，避免无谓写入；
+          ``read_own_associations()`` / ``read_protocol_registered()`` /
+          ``read_userchoice_progid()`` 均为只读。
+        * 若某扩展名的 UserChoice 仍是本程序自己写的旧值（如
+          ``Applications\\view.exe``），计划里会带上 ``delete_key`` 清理它；
+          Win10/11 上不清理 UserChoice，写 ``Software\\Classes\\<ext>`` 无效。
+        * 应用成功且无错误后调用 ``notify_shell_assoc_changed()`` 刷新图标缓存。
+        """
+        current = self._association_state()
+        associations, register_protocol = current
+        ui_changed = current != self._assoc_snapshot
+
+        # 只读 HKCU，绝不写入。读取失败时保守视为「与期望不一致」，
+        # 保证自愈能力不被跳过（不因读不到就 return）。
+        try:
+            actual = file_association.read_own_associations()
+        except Exception:
+            actual = None
+        try:
+            protocol_registered = bool(
+                file_association.read_protocol_registered())
+        except Exception:
+            protocol_registered = False
+
+        # Win10/11 的 UserChoice 优先级最高：应用前把所有扩展名的 UserChoice
+        # 只读快照一次，交给 plan 判断是否需要清理（否则写了也白写，图标不变）。
+        userchoice: Dict[str, Optional[str]] = {}
+        for ext in file_association.all_extensions():
+            try:
+                userchoice[ext] = file_association.read_userchoice_progid(ext)
+            except Exception:
+                userchoice[ext] = None
+
+        # 本次「未勾选 → 勾选」的扩展名：用户显式选择本程序，允许覆盖其它程序
+        # 写下的 UserChoice（force_clear）；没有显式勾选则绝不抢占别人的关联。
+        previous, _previous_protocol = self._assoc_snapshot
+        force_clear = {ext for ext in file_association.ASSOCIATION_EXTENSIONS
+                       if bool(associations.get(ext, False))
+                       and not bool(previous.get(ext, False))}
+
+        # 只对「可注册默认打开方式」的非图片类型做漂移检测：
+        # 图片不出现在勾选列表里，也不允许被写成默认值（启动自愈另有一套逻辑）。
+        changed = {}
+        for ext in file_association.ASSOCIATION_EXTENSIONS:
+            desired = bool(associations.get(ext, False))
+            is_owned = (False if actual is None
+                        else bool(actual.get(ext, False)))
+            if desired != is_owned:
+                changed[ext] = desired
+
+        # 协议期望注册但无法确认已注册 → 需要刷新；期望不注册时当前 API
+        # 不做注销，不因此强制刷新。
+        protocol_need_write = bool(register_protocol
+                                   and not protocol_registered)
+
+        if not ui_changed and not changed and not protocol_need_write:
+            # 界面无变化 + 只读检查一致：0 次计划、0 次注册表写入
+            return
+
+        self.config.set_file_associations(associations)
+        self.config.set("lakeview_protocol", register_protocol)
+
+        # build_association_plan 仍是纯函数；apply_association_plan 仍是唯一
+        # 写 HKCU 的入口，备份 / 恢复 / 只删自己 ProgID 的逻辑保持不变。
+        plan = file_association.build_association_plan(
+            changed, executable=sys.executable,
+            register_protocol=protocol_need_write,
+            userchoice=userchoice, force_clear=force_clear)
+        applied, errors = file_association.apply_association_plan(plan)
+        if errors:
+            QMessageBox.warning(
+                self, "文件关联",
+                "部分关联未能写入（仅影响当前用户设置）：\n%s"
+                % "\n".join(errors[:8]))
+        else:
+            # 应用成功后刷新快照：连续点两次「应用」不会重复写注册表
+            self._assoc_snapshot = current
+            # 注册表已改：通知外壳刷新关联 / 图标缓存，否则 Explorer 可能
+            # 继续显示旧的通用图标（函数内部吞掉所有异常，非 Windows 直接返回）。
+            file_association.notify_shell_assoc_changed()
+        if applied:
+            self.viewer._set_status(
+                "已更新 %d 项系统关联设置。" % applied)
+
+    def _apply_image_folder_setting(self, enabled: bool) -> None:
+        """切换图片「同文件夹浏览」后，同步页数 / 侧栏 / 状态栏，保证 1/N 一致。"""
+        viewer = self.viewer
+        renderer = getattr(viewer, "pdf_renderer", None)
+        if renderer is None or getattr(viewer, "current_doc_kind", "pdf") != "image":
+            return
+        setter = getattr(renderer, "set_image_show_folder", None)
+        if not callable(setter):
+            return
+        setter(enabled)
+        try:
+            viewer.total_pages = renderer.get_page_count()
+            viewer.current_page = renderer.get_current_page()
+            viewer._update_page_list()
+            viewer._select_current_page_in_list()
+            viewer._update_status_bar()
+        except Exception as exc:
+            # 只写文件日志：windowed 打包下 stdout 被重定向，调试输出会污染
+            # 启动日志（也不符合本模块"纯平面、无调试输出"的整洁契约）。
+            _log("同步图片侧栏失败: %s" % exc)
+
+    def _clear_recent_files(self) -> None:
+        answer = QMessageBox.question(
+            self, "确认删除",
+            "确定要删除所有已记录的历史文件吗？此操作不可撤销。",
+            _MB.Yes | _MB.No, _MB.No)
+        if answer != _MB.Yes:
+            return
+        self.config.clear_recent_files()
+        self._refresh_start_pages()
+        self.viewer._set_status("已删除历史文件记录。")
+
+    def _refresh_start_pages(self) -> None:
+        for tab_data in getattr(self.viewer, "tabs", {}).values():
+            start_page = tab_data.get("start_page") if isinstance(tab_data, dict) else None
+            if start_page is None:
+                continue
+            refresh = getattr(start_page, "refresh_recent", None)
+            if callable(refresh):
+                try:
+                    refresh()
+                except RuntimeError:
+                    pass
+
+    def _on_accepted(self) -> None:
+        self.apply_changes()
+        self.accept()

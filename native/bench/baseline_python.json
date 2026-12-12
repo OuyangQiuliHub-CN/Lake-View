@@ -1,0 +1,102 @@
+{
+  "kind": "python_baseline",
+  "python": "3.13.14",
+  "pymupdf": "1.26.5",
+  "warmup": 3,
+  "rounds": 30,
+  "cases": [
+    {
+      "target": "160x220 scale=2.0",
+      "pix_size": [
+        311,
+        440
+      ],
+      "results": {
+        "encode_py_level3": {
+          "median_ms": 1.2451,
+          "mean_ms": 1.3013,
+          "p10_ms": 1.1506,
+          "p90_ms": 1.7222,
+          "bytes": 7110
+        },
+        "encode_pymupdf": {
+          "median_ms": 1.9613,
+          "mean_ms": 2.0191,
+          "p10_ms": 1.6965,
+          "p90_ms": 2.501,
+          "bytes": 4757
+        },
+        "encode_py_level1": {
+          "median_ms": 1.1636,
+          "mean_ms": 1.2444,
+          "p10_ms": 1.0936,
+          "p90_ms": 1.6568,
+          "bytes": 7402
+        }
+      },
+      "pixels_identical": true
+    },
+    {
+      "target": "320x440 scale=2.0",
+      "pix_size": [
+        622,
+        880
+      ],
+      "results": {
+        "encode_py_level3": {
+          "median_ms": 4.2542,
+          "mean_ms": 4.4874,
+          "p10_ms": 3.9774,
+          "p90_ms": 5.3042,
+          "bytes": 18765
+        },
+        "encode_pymupdf": {
+          "median_ms": 7.0149,
+          "mean_ms": 7.0587,
+          "p10_ms": 6.479,
+          "p90_ms": 7.7196,
+          "bytes": 12437
+        },
+        "encode_py_level1": {
+          "median_ms": 3.9847,
+          "mean_ms": 4.0712,
+          "p10_ms": 3.7497,
+          "p90_ms": 4.7903,
+          "bytes": 19631
+        }
+      },
+      "pixels_identical": true
+    },
+    {
+      "target": "640x880 scale=2.0",
+      "pix_size": [
+        1244,
+        1760
+      ],
+      "results": {
+        "encode_py_level3": {
+          "median_ms": 16.1433,
+          "mean_ms": 16.4771,
+          "p10_ms": 15.43,
+          "p90_ms": 17.9464,
+          "bytes": 55782
+        },
+        "encode_pymupdf": {
+          "median_ms": 26.3214,
+          "mean_ms": 26.3889,
+          "p10_ms": 25.2274,
+          "p90_ms": 27.4278,
+          "bytes": 27713
+        },
+        "encode_py_level1": {
+          "median_ms": 15.5179,
+          "mean_ms": 16.0108,
+          "p10_ms": 14.9143,
+          "p90_ms": 18.1606,
+          "bytes": 55627
+        }
+      },
+      "pixels_identical": true
+    }
+  ]
+}

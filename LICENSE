@@ -1,0 +1,87 @@
+Lake View (Lake View PDF Viewer)
+Copyright (C) 2026 OuyangQiuli. 保留所有权利。
+
+================================================================================
+本项目采用 GNU Affero General Public License, version 3 or later
+本软件按 GNU Affero General Public License 第 3 版或更高版本发布。
+================================================================================
+
+  Copyright (C) 2026  OuyangQiuli
+
+  This program is free software: you can redistribute it and/or modify it under
+  the terms of the GNU Affero General Public License as published by the Free
+  Software Foundation, either version 3 of the License, or (at your option) any
+  later version.
+
+  This program is distributed in the hope that it will be useful, but WITHOUT ANY
+  WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+  A PARTICULAR PURPOSE.  See the GNU Affero General Public License for more
+  details.
+
+  You should have received a copy of the GNU Affero General Public License along
+  with this program.  If not, see <https://www.gnu.org/licenses/>.
+
+--------------------------------------------------------------------------------
+
+中文说明（以官方英文全文为准）
+--------------------------------------------------------------------------------
+
+本软件是自由软件：您可以自由地重新发布和/或修改它，并依据 GNU Affero
+通用公共许可证第 3 版或更高版的条款发布它。
+
+本软件按"现状"提供，不附带任何明示或默示担保。详见许可证全文。
+
+⚠️ **发布方义务提示（AGPLv3 与 GPLv3 的关键差别）**：
+   AGPLv3 在 GPLv3 的基础上增加了**第 13 条"网络交互"条款**——即使只是
+   通过网络向用户提供本程序的功能，也必须向这些用户提供本程序的完整
+   对应源代码。本软件是桌面程序，随安装包分发二进制即构成"传播"，同样
+   需要随分发物提供完整源码。
+
+================================================================================
+第三方组件
+================================================================================
+
+本软件使用下列第三方组件，其著作权归各自作者所有，按各自条款授权：
+
+  · PySide6 / Qt for Python —— LGPL-3.0（可被 AGPL-3.0 项目合法链接使用）
+  · Qt (PySide6-Addons / Essentials) —— LGPL-3.0
+  · shiboken6 —— LGPL-3.0
+  · PyMuPDF —— AGPL-3.0（与本项目同许可）
+  · libheif —— LGPL-2.1-or-later
+  · pillow —— MIT-CMU
+  · pillow-heif —— BSD-3-Clause
+  · pywin32 —— PSF
+  · charset-normalizer —— MIT
+
+**完整版本、许可证与版权声明见随包分发的 THIRD-PARTY-NOTICES.md。**
+
+--------------------------------------------------------------------------------
+关于 PyQt6 → PySide6 的说明
+--------------------------------------------------------------------------------
+
+本项目早期版本使用 PyQt6（GPL-3.0-only）。由于 **AGPL-3.0 与 GPL-3.0 互不
+兼容**，PyQt6 与 PyMuPDF 并存时无法用单一开源许可合规分发，因此已切换到
+Qt 官方的 PySide6 绑定（LGPL-3.0，AGPL-3.0 项目可合法链接）。迁移只涉及
+Qt 绑定的导入方式与少量 API 差异，不涉及任何业务逻辑。
+
+================================================================================
+许可证全文
+================================================================================
+
+发布时必须随分发物附带 AGPL-3.0 官方全文。获取方式：
+
+    curl -o LICENSE-AGPL-3.0.txt https://www.gnu.org/licenses/agpl-3.0.txt
+
+（Windows PowerShell）：
+
+    Invoke-WebRequest -Uri "https://www.gnu.org/licenses/agpl-3.0.txt" -OutFile "LICENSE-AGPL-3.0.txt"
+
+第三方组件的许可证全文随各自 Python 包的 `dist-info/licenses/` 目录分发，
+获取路径见 THIRD-PARTY-NOTICES.md。
+
+--------------------------------------------------------------------------------
+
+本软件按现状提供，不附带任何明示或默示担保，包括但不限于对适销性、
+特定用途适用性及不侵权的担保。在适用法律允许的最大范围内，著作权人不对
+因使用或不能使用本软件而产生的任何直接、间接、附带、特殊或后果性损害
+承担赔偿责任。

@@ -1,0 +1,51 @@
+# ── 构建产物 ────────────────────────────────────────────────────────
+dist/
+build/
+build_trash/
+*.manifest
+*.spec.bak
+
+# 安装包产物（只保留源码与脚本，不入版本库）
+setup/release/*.exe
+setup/test/*.exe
+
+# 构建时冻结的 build 号：每次构建都会变（时间戳），入版本库会污染历史。
+# 缺失时 utils/version.py 会用自身 mtime 兜底，不影响运行。
+utils/_build_stamp.py
+
+# ── Python 缓存 ─────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+.venv/
+venv/
+
+# ── 一次性探针与构建日志（不入库；正式回归套件是 qa_*.py，保留）──
+_qa*.py
+_qa*.png
+_qa*.jpg
+*.log
+_gen_assets.py
+_icon_probe/
+*.tmp
+
+# ── 编辑器 / 系统 ───────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*~
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# ── 本地密钥与私密配置 ─────────────────────────────────────────────
+*.key
+*.pem
+.env
+.env.local
+secrets.json
+
+# Windows 保留设备名（误建文件，git 无法索引）
+nul

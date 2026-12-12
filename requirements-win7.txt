@@ -1,0 +1,36 @@
+# =============================================================================
+# Lake View — Windows 7 构建依赖
+# =============================================================================
+#
+# 为什么需要单独一份依赖？
+#   * Python 3.13 / PyQt6(Qt6) 官方已不支持 Windows 7（Win7 支持止于 Python 3.8.x，
+#     Qt6 也要求 Windows 10+）。要用 Lake View 跑在 Win7 上，必须把技术栈换成：
+#        Python 3.8  +  PyQt5(Qt5)
+#   * 业务代码已通过 gui/_qt_compat.py 做了 PyQt5/PyQt6 双兼容，
+#     同一份源码在两种环境下都能编译运行，无需改代码。
+#
+# 构建步骤（在 Windows 7 / 或 Win10 打包机 + Python 3.8 虚拟环境里）：
+#   1. 安装 Python 3.8.x（官方最后支持 Win7 的版本）
+#   2. python -m venv venv7  &&  venv7\Scripts\activate
+#   3. pip install -r requirements-win7.txt
+#   4. python build.py            # 复用 lake_view.spec，PyInstaller 会自动收集 PyQt5
+#
+# 注意：构建用的虚拟环境只需装「其中一个」PyQt——PyInstaller 只收集当前环境实际
+# 存在的那个 Qt，不会把 PyQt5 和 PyQt6 同时打进同一个包。
+# =============================================================================
+
+# GUI 框架：必须 PyQt5（Qt5 才支持 Windows 7）
+PyQt5==5.15.11
+
+# PDF 处理：PyMuPDF。1.24.x 仍提供 cp38 预编译 wheel，最稳妥；
+# C 版（Win7 兼容）为 64 位（win_amd64）构建，不提供 32 位（win32）wheel。
+PyMuPDF==1.24.10
+
+# Windows 平台 API（单实例互斥量、AppUserModelID 等）
+pywin32==311
+
+# 打包器（6.x 支持 Python 3.8）
+pyinstaller==6.15.0
+
+# 其它
+charset-normalizer==3.4.7

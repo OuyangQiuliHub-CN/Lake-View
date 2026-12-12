@@ -1,0 +1,39 @@
+========================================================================
+QA 独立重测：开始页最近打开 → 缩略图卡片
+========================================================================
+[PASS] thumb_cache.letterbox_landscape
+[PASS] thumb_cache.letterbox_portrait
+[PASS] thumb_cache.letterbox_square
+[PASS] thumb_cache.letterbox_null_and_zero
+[PASS] thumb_cache.cache_base_stability
+[PASS] thumb_cache.save_and_get_roundtrip
+[PASS] thumb_cache.save_null_image_false
+[PASS] thumb_cache.save_nonexistent_file_false
+[PASS] thumb_cache.get_cache_miss_none
+[PASS] thumb_cache.get_missing_file_none
+[PASS] thumb_cache.mtime_invalidation
+[PASS] thumb_cache.corrupt_png_handled
+[PASS] thumb_cache.save_never_prints_stdout
+[PASS] thumb_cache.unicode_and_space_path
+[PASS] start_page.empty_recent_shows_placeholder
+[PASS] start_page.cards_built_for_existing_files
+[PASS] start_page.max_cards_cap
+[PASS] start_page.nonexistent_files_skipped
+[PASS] start_page.card_fallback_icon_present
+[PASS] start_page.card_click_emits_open_file_requested
+[PASS] start_page.open_button_emits_dialog_requested
+[PASS] start_page.cached_thumbnail_used_without_worker
+[PASS] start_page.generation_guard_ignores_stale
+[PASS] start_page.elide_middle
+[PASS] start_page.letterbox_pixmap_size
+[PASS] start_page.fallback_pixmap_correct_icon
+warning: The `fitz` API is deprecated and will be removed in future. Use `import pymupdf` instead.
+[PASS] worker.pdf_renders_to_cache
+[PASS] worker.image_renders_to_cache
+[PASS] worker.missing_file_false
+[PASS] worker.html_returns_false
+[PASS] html_renderer.capture_first_frame_guards
+[PASS] html_renderer.capture_first_frame_saves_to_cache
+========================================================================
+结果: 32/32 PASS
+========================================================================
