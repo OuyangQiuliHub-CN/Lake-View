@@ -230,12 +230,34 @@ class _LangPackJobThread(QThread):
 
 
 def _show_log_box(parent, text: str) -> None:
-    """统一的「本版更新日志」展示（长文本用可滚动只读框，短的用消息框）。"""
-    body = text if len(text) < 3500 else text[:3500] + "\n…"
-    box = QMessageBox(parent)
-    box.setWindowTitle("本版更新日志")
-    box.setText(body)
-    box.exec()
+    """展示「本版更新日志」——**按 Markdown 渲染**（CHANGELOG 是 Markdown）。
+
+    为什么不用 QMessageBox：``setText`` 只做纯文本，用户看到的是
+    ``## [1.8.2]`` ``**加粗**`` 原样输出（2026-12-13 用户截图反馈）。
+    改用 ``QTextBrowser.setMarkdown()``（Qt 5.14+）按标题/列表/代码渲染；
+    解析失败回退纯文本，绝不因渲染问题让对话框打不开。
+    """
+    from gui._qt_compat import QDialog, QTextBrowser, QVBoxLayout, QPushButton
+
+    dialog = QDialog(parent)
+    dialog.setWindowTitle("本版更新日志")
+    dialog.resize(640, 560)
+    layout = QVBoxLayout(dialog)
+    layout.setContentsMargins(12, 12, 12, 10)
+    layout.setSpacing(8)
+
+    browser = QTextBrowser(dialog)
+    browser.setOpenExternalLinks(True)
+    try:
+        browser.setMarkdown(text)
+    except Exception:  # noqa: BLE001 - 老版本 Qt 没有 setMarkdown
+        browser.setPlainText(text)
+    layout.addWidget(browser, 1)
+
+    close_btn = QPushButton("确定", dialog)
+    close_btn.clicked.connect(dialog.accept)
+    layout.addWidget(close_btn)
+    dialog.exec()
 
 
 class SettingsDialog(QDialog):
@@ -1259,7 +1281,7 @@ class SettingsDialog(QDialog):
             pass
 
         proxy_hint = QLabel(
-            "仅支持 HTTP / HTTPS 代理（不支持 SOCKS）。"
+            "支持 HTTP / HTTPS 与 SOCKS4 / SOCKS5。"
             "若代理地址里已写成 user:pass@host:port，上面的用户名密码留空即可，"
             "程序不会再叠加认证。", group)
         proxy_hint.setWordWrap(True)
