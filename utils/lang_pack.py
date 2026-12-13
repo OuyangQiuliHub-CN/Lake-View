@@ -510,19 +510,23 @@ def pack_path_for(code: str) -> str:
 
 
 def user_pack_path(code: str) -> str:
-    """用户目录下某 code 的目标路径（无论是否存在）。"""
-    return os.path.join(user_langs_dir(), "%s%s" % (code, LANG_FILE_EXT))
+    """用户目录下某 code 的**目标**路径（写入统一用规范化后的文件名）。
+
+    规格 v2：磁盘上一律写 ``en-US.lag``，即便源文件叫 ``EN-us.lag``。
+    """
+    norm = normalize_code(code) or str(code or "").strip()
+    return os.path.join(user_langs_dir(), "%s%s" % (norm, LANG_FILE_EXT))
 
 
 def has_user_pack(code: str) -> bool:
-    return is_valid_code(code) and os.path.isfile(user_pack_path(code))
+    return bool(find_pack_file(user_langs_dir(), code))
 
 
 def has_builtin_pack(code: str) -> bool:
-    if not is_valid_code(code):
+    if not normalize_code(code):
         return False
     for folder in builtin_langs_dirs():
-        if os.path.isfile(os.path.join(folder, "%s%s" % (code, LANG_FILE_EXT))):
+        if find_pack_file(folder, code):
             return True
     return False
 
@@ -548,7 +552,9 @@ def install_pack(src_path: str) -> Tuple[LangPackInfo, str]:
 
     target_dir = user_langs_dir()
     os.makedirs(target_dir, exist_ok=True)
-    target = user_pack_path(info.code)
+    # 已存在同名包（大小写不敏感）时覆盖它本体，避免磁盘上出现两份同 code 包
+    target = (find_pack_file(target_dir, info.code)
+              or user_pack_path(info.code))
 
     fd, tmp_path = tempfile.mkstemp(
         prefix=".lag-install-", suffix=".tmp", dir=target_dir)
@@ -569,13 +575,15 @@ def install_pack(src_path: str) -> Tuple[LangPackInfo, str]:
 def uninstall_pack(code: str) -> bool:
     """删除用户目录下的语言包（内置包永不可删）。
 
+    文件名大小写不敏感匹配（``EN-us.lag`` 也能被 ``en-US`` 卸载）。
+
     Returns:
         bool: 是否真的删除了文件（文件本来就不存在时返回 False）。
     """
-    if not is_valid_code(code):
+    if not normalize_code(code):
         return False
-    target = user_pack_path(code)
-    if not os.path.isfile(target):
+    target = find_pack_file(user_langs_dir(), code)
+    if not target:
         return False
     os.remove(target)
     return True

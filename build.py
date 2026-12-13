@@ -728,6 +728,12 @@ def main():
         ensure_doc_assets()
         # 仅面向简/繁中文：剔除其它语言资源（.qm / qtwebengine_locales .pak）
         trim_non_chinese_language_resources(tag)
+        # 语言包（.lag）与 Toast 图标：必须在清单生成**之前**——
+        # 否则 install_manifest.json 里没有 .lag，用户装完后差异更新会把
+        # 语言包判成「本地多余文件」；Toast 图标不在清单里也无伤大雅，但
+        # 顺手一起定稿更省心。
+        build_lang_packs()
+        ensure_toast_icon_png(tag)
         # 差异化更新的基线清单：必须在**所有文件定稿之后**生成，
         # 否则算出的 sha256 与实际安装内容不一致，更新会误判为「全部要更新」。
         generate_install_manifest(tag)

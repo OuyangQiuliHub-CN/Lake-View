@@ -36,12 +36,13 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-LANG_ZH_CN = "zh_CN"
-LANG_ZH_TW = "zh_TW"
-LANG_EN = "en"
+LANG_ZH_CN = "zh-CN"
+LANG_ZH_TW = "zh-TW"
+LANG_EN = "en-US"
 
 #: **兼容保留**的静态语言表（历史上是下拉框数据源）。
-#: 现在语言列表以 :func:`installed_languages`（扫描 `.lag`）为准，见规格 §7。
+#: 现在语言列表以 :func:`installed_languages`（扫描 `.lag`）为准，见规格 §7；
+#: code 一律是 BCP-47（v2 §0）。
 LANGUAGES = (
     (LANG_ZH_CN, "简体中文"),
     (LANG_ZH_TW, "繁體中文"),
@@ -53,6 +54,14 @@ LANGUAGE_CODES = tuple(code for code, _ in LANGUAGES)
 _PY_FALLBACK = {
     LANG_ZH_TW: "utils.i18n_zh_TW",
     LANG_EN: "utils.i18n_en",
+}
+
+#: 旧版裸 JSON 语言包的文件名（规格 §2 第 4 条，只读兜底）。
+#: 新 code 与旧文件名的映射：``en-US`` 当年叫 ``en.json``。
+_LEGACY_JSON_NAMES = {
+    "zh-CN": ("zh_CN", "zh-cn"),
+    "zh-TW": ("zh_TW", "zh-tw"),
+    "en-US": ("en", "en_US", "en-us"),
 }
 
 _current = LANG_ZH_CN
