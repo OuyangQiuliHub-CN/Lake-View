@@ -104,7 +104,9 @@ english.TaskDescriptionRunAfterInstall=Run {#MyAppName} after installation
 ; 名字叫中文却指向**英文**语言文件，等于向导骨架一直是英文。
 Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
 Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
-Name: "english"; MessagesFile: "compiler:English.isl"
+; 英文用 Default.isl —— Inno 的 `compiler:` 前缀指向安装根目录，
+; Languages\English.isl 不在该路径下（首版写 English.isl 直接编译失败）。
+Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
 ; 扁平化任务列表（不写 GroupDescription）：避免 Inno 在 150% 高 DPI 下

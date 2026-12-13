@@ -150,6 +150,10 @@ a = Analysis(
                  + ['gui.thumbnail_service', 'utils.thumbnail_worker', 'utils.eco_qos']
                  # B4/B5 设置对话框与文件关联模块（惰性/间接导入，静态分析可能漏）
                  + ['gui.settings_dialog', 'utils.file_association']
+                 # 多语言翻译表：utils/i18n.py 里用 try/except 动态 import，
+                 # PyInstaller 静态分析不会收录，必须显式兜底，否则打包后
+                 # 繁中/英文界面直接退化成简体（而且不报错，很难发现）。
+                 + ['utils.i18n', 'utils.i18n_zh_TW', 'utils.i18n_en']
                  # 开始页「最近打开」缩略图缓存（开始页懒导入，静态分析可能漏）
                  + ['utils.thumb_cache']
                  # GPU 能力探测（ctypes，禁 import Qt，仅在设置页/主窗口懒导入）
