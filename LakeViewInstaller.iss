@@ -224,6 +224,14 @@ Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; Value
 ; 语言包是可分发扩展（ZIP 容器，见 docs/语言包格式.md）。`.lag` 没有其它常见
 ; 占用者，可以直接把默认值指向本程序；双击即走 --install-lang 路由，
 ; 由主进程弹「Lake View 扩展包安装器」（含 EULA 确认）。
+; ── .lkp 更新包关联（双击 → 更新包安装器）──────────────────────
+; 与 .lag 分工：.lag 是语言包（可热切换），.lkp 是程序本体更新包（装完需重启）。
+Root: HKCR; Subkey: ".lkp"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.UpdatePackage"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKCR; Subkey: "{#MyAppName}.UpdatePackage"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName} 更新包"; Flags: uninsdeletekey; Check: ShouldInstallM
+Root: HKCR; Subkey: "{#MyAppName}.UpdatePackage\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\view_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
+Root: HKCR; Subkey: "{#MyAppName}.UpdatePackage\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --install-package ""%1"""; Flags: uninsdeletekey; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".lkp"; ValueData: "{#MyAppName}.UpdatePackage"; Flags: uninsdeletevalue; Check: ShouldInstallM
+
 Root: HKCR; Subkey: ".lag"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.LangPack"; Flags: uninsdeletevalue; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.LangPack"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName} 语言包"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.LangPack\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\view_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
@@ -371,7 +379,23 @@ Root: HKCU; Subkey: "Software\Classes\ActivatableClasses\Class\{#MyAppAumidSlide
 ; SupportedTypes 供「打开方式」选择，默认值由启动自愈在用户已选本程序时补写。
 
 [Run]
+; ── 后台更新服务 Lvus ─────────────────────────────────────────────
+; 幂等：先 stop + delete（旧版可能已存在），再 create/description/start。
+; 参数说明：sc 要求「start= auto」中**等号后必须有空格**；含空格的引号值在
+; Inno 里写成 ""…""（Pascal 转义）。失败不阻断安装（Flags 不加 check，但
+; runhidden 会吞输出），服务起不来时主程序仍能手动更新。
+Filename: "{sys}\sc.exe"; Parameters: "stop Lvus"; Flags: runhidden; StatusMsg: "停止旧的更新服务…"
+Filename: "{sys}\sc.exe"; Parameters: "delete Lvus"; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "create Lvus binPath= ""{app}\{#MyAppExeName}"" --update-service start= auto DisplayName= ""Lake View Update Service"""; Flags: runhidden; StatusMsg: "注册 Lake View Update Service…"
+Filename: "{sys}\sc.exe"; Parameters: "description Lvus ""为 Lake View 提供自动更新、后台下载服务，此服务是保持查看器最新、包最新的必要服务。"""; Flags: runhidden
+Filename: "{sys}\sc.exe"; Parameters: "start Lvus"; Flags: runhidden; StatusMsg: "启动 Lake View Update Service…"
+
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent; Tasks: runafterinstall
+
+[UninstallRun]
+; 卸载必须删服务，否则遗留一个指向已删 exe 的自动启动服务（开机报错）
+Filename: "{sys}\sc.exe"; Parameters: "stop Lvus"; Flags: runhidden; RunOnceId: "StopLvus"
+Filename: "{sys}\sc.exe"; Parameters: "delete Lvus"; Flags: runhidden; RunOnceId: "DeleteLvus"
 
 [Code]
 var
