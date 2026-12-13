@@ -114,9 +114,11 @@ def _now_iso() -> str:
 
 # ── 补丁索引 index.xml（规格 §5.3）──────────────────────────────────
 
-#: 独立补丁仓库里的索引地址（与 ``.lkp`` 同目录，``tools/build_lkp.py`` 维护）。
-DEFAULT_INDEX_URL = ("https://raw.githubusercontent.com/OuyangQiuliHub-CN/"
-                     "Lake-View-Patches/main/index.xml")
+#: 补丁索引地址：``tools/build_lkp.py`` 把 ``index.xml`` 写到仓库固定路径
+#: ``patches/index.xml``（与 ``.lkp`` 同目录概念），服务读该文件的 raw 地址。
+#: 用户明确「单独补丁仓库不能公开」，所以索引与包都走主仓库。
+PATCH_INDEX_URL = (
+    "https://raw.githubusercontent.com/OuyangQiuliHub-CN/Lake-View/main/patches/index.xml")
 #: 覆盖索引地址的环境变量（内网/离线部署、以及 QA 注入用）
 INDEX_URL_ENV = "LAKEVIEW_LKP_INDEX_URL"
 #: 索引文件体积上限（正常只有几 KB；防被塞进巨型文件）
@@ -139,8 +141,8 @@ class LkpIndexError(Exception):
 
 
 def index_url() -> str:
-    """索引地址：环境变量优先，否则 :data:`DEFAULT_INDEX_URL`。"""
-    return (os.environ.get(INDEX_URL_ENV) or "").strip() or DEFAULT_INDEX_URL
+    """索引地址：环境变量优先，否则 :data:`PATCH_INDEX_URL`。"""
+    return (os.environ.get(INDEX_URL_ENV) or "").strip() or PATCH_INDEX_URL
 
 
 def parse_version_loose(value: Any) -> Optional[Tuple[int, int, int, int, int]]:
@@ -412,30 +414,21 @@ class ServiceRuntime:
 
     @property
     def current_version(self) -> str:
+        """当前程序版本：优先注入值，否则 ``utils.version.VERSION``。"""
         if self._version:
             return self._version
         from utils.lkp_package import current_version
         return current_version()
 
-    @property
-    def channel(self) -> str:
-        if self._channel:
-            return self._channel
-        try:
-            from utils.config import AppConfig
-            return AppConfig().is_update_channel()
-        except Exception:  # noqa: BLE001
-            return "release"
-
     def _proxy_url(self) -> str:
-        """按配置拼代理 URL（HTTP 代理带认证；SOCKS 留给 auto_update 内部）。"""
+        """按配置拼代理 URL（HTTP 代理带认证；SOCKS 交给 ``utils.proxy``）。"""
         if self._proxy is not None:
             return str(self._proxy)
         try:
             from utils.config import AppConfig
             cfg = AppConfig()
             if cfg.get_update_proxy_type() != "http":
-                # SOCKS 需要 PySocks 的 handler，由 auto_update 自己按配置构造
+                # SOCKS 需要 PySocks 的 handler，由 _download_opener 走 utils.proxy
                 return ""
             return cfg.build_update_proxy_url()
         except Exception:  # noqa: BLE001
@@ -494,6 +487,11 @@ class ServiceRuntime:
             #    GitHub Release API —— 避免单一通道故障导致服务"永远不更新"。
             picked, index_ok = self._pick_from_patch_index()
             if index_ok:
+                # 测试更新只发给 beta 频道用户（release 用户永远看不到）
+                if picked and str(picked.get("level") or "").lower() == "beta" \
+                        and str(self.channel or "").lower() != "beta":
+                    self.log.info("跳过测试更新（当前为 %s 频道）" % self.channel)
+                    picked = {}
                 if not picked:
                     result["ok"] = True
                     self.log.info("索引中已无更高版本（当前 %s）"

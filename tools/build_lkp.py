@@ -163,7 +163,15 @@ def main() -> int:
 
     # 更新类型由环境变量控制（build.py 透传 LAKEVIEW_UPDATE_TYPE）
     update_type = os.environ.get("LAKEVIEW_UPDATE_TYPE", "feature").strip() or "feature"
+    # 显式级别优先（LAKEVIEW_UPDATE_LEVEL）；否则按类型 + 频道推导
+    try:
+        from utils.update_level import level_for, normalize_level
+        _level = normalize_level(os.environ.get("LAKEVIEW_UPDATE_LEVEL", "")) \
+                 or level_for(update_type, os.environ.get("LAKEVIEW_UPDATE_CHANNEL", "release"))
+    except Exception:  # noqa: BLE001
+        _level = "optional"
     manifest = {
+        "level": _level,
         "format": "lakeview-update",
         "format_version": 1,
         "version": version,

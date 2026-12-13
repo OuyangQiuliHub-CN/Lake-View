@@ -446,6 +446,23 @@ def ensure_doc_assets():
                 log("使用条款.txt 版本号已渲染为 %s（%s）" % (VERSION, MAJOR_VERSION))
         except Exception as exc:  # noqa: BLE001 - 渲染失败用原文，不阻断构建
             log("警告：使用条款版本渲染失败 %r" % (exc,))
+        # 自述文件同理：iss 已不展示，但 preflight 会核对它们的版本行，
+        # 每次构建一起渲染，避免"自述停在 1.2.0"这类低级错误再次出现。
+        try:
+            import glob as _glob
+            from utils.version import MAJOR_VERSION as _MC, VERSION as _V
+            for path in sorted(_glob.glob(os.path.join(ASSETS_DIR, "自述文件*.txt"))):
+                text = io.open(path, encoding="utf-8-sig").read()
+                rendered = re.sub(
+                    r"版本：[\d.]+（构建代号 [0-9A-Za-z]+，构建号 \d+）",
+                    "版本：%s（构建代号 %s，构建号 %s）"
+                    % (_V, _MC, datetime.datetime.now().strftime("%Y%m%d")),
+                    text)
+                if rendered != text:
+                    io.open(path, "w", encoding="utf-8-sig").write(rendered)
+            log("自述文件版本号已渲染为 %s（%s）" % (_V, _MC))
+        except Exception as exc:  # noqa: BLE001
+            log("警告：自述文件版本渲染失败 %r" % (exc,))
         return
     gen = os.path.join(ROOT, "_gen_assets.py")
     if not os.path.exists(gen):
