@@ -98,6 +98,24 @@ _TYPE_CODE = {
 _MAJOR_RE = r"^\d{2}H\d{1,2}$"
 
 
+def _is_major_release(build_code: str) -> bool:
+    """是否**大版本**更新（例：27H1）。
+
+    判定只用两条，避免把常规副 tag（26H14）误判成大版本：
+      1. 年份大于当前年份（27 > 26）——跨年度首版；
+      2. 序号为 1（H1）——该年度第一个包。
+    2026-12-13 首版曾用「只要是 2位H数字 就是大版本」，结果 26H13/26H14
+    全被当成大版本，文件名后缀变成构建号而不是类型数字。
+    """
+    import datetime as _dt
+    import re as _re
+    match = _re.match(r"^(\d{2})H(\d{1,2})$", str(build_code or ""))
+    if not match:
+        return False
+    year, seq = int(match.group(1)), int(match.group(2))
+    return year > (_dt.datetime.now().year % 100) or seq == 1
+
+
 def _lkp_filename(version: str, build_code: str, update_type: str) -> str:
     """按规则生成补丁包文件名：``KB<YY><MMDD><类型>.lkp``。
 
@@ -108,7 +126,7 @@ def _lkp_filename(version: str, build_code: str, update_type: str) -> str:
     now = _dt.datetime.now()
     stamp = "%02d%02d%02d" % (now.year % 100, now.month, now.day)
     kind = str(update_type or "feature").strip().lower()
-    if _re.match(_MAJOR_RE, str(build_code or "")):
+    if _is_major_release(str(build_code or "")):
         suffix = str(build_code)
     else:
         suffix = _TYPE_CODE.get(kind, "1")
