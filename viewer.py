@@ -204,6 +204,23 @@ def _parse_install_lang_args():
     return None
 
 
+def _parse_install_package_args():
+    """解析 ``--install-package <path>`` / ``--install-package=<path>``（双击 ``.lkp``）。
+
+    Returns:
+        Optional[str]: 出现该参数时返回其后的路径（缺参数时为空串）；
+        未出现时返回 ``None``——调用方据此判断是否需要路由到安装器。
+    """
+    args = sys.argv[1:]
+    for i, item in enumerate(args):
+        if item == "--install-package":
+            path = args[i + 1] if i + 1 < len(args) else ""
+            return path.strip('"')
+        if item.startswith("--install-package="):
+            return item.split("=", 1)[1].strip('"')
+    return None
+
+
 def _show_native_message(text, title="Lake View"):
     """不依赖 Qt 的系统消息框（Qt 尚未初始化时也要能把错误说清楚）。"""
     if sys.platform == "win32":
@@ -243,6 +260,30 @@ def _run_install_lang(path):
         return 0 if run_lang_pack_installer(path) else 1
     except Exception as exc:  # noqa: BLE001
         _show_native_message("无法打开语言包安装器：\n%r" % (exc,))
+        return 1
+
+
+def _run_install_package(path):
+    """``--install-package`` 模式的完整流程（Qt 初始化之前判定）。
+
+    与 ``--install-lang`` 的区别：
+      * ``.lkp`` 是**程序本体更新包**，安装只是把载荷暂存在
+        ``~/.lake_view/pending_update/``，退出后由独立更新器替换文件
+        （规格 ``docs/更新包与服务.md`` §1）；
+      * 因此**不打开文档、不进最近文件、也不申请单实例锁**——安装器与
+        正在运行的查看器互不干扰，不能因为主实例在跑就把安装请求吞掉。
+
+    Returns:
+        int: 进程退出码。
+    """
+    if not path or not os.path.isfile(path):
+        _show_native_message("找不到更新包文件：\n%s" % (path or "（未提供路径）"))
+        return 1
+    try:
+        from gui.lkp_install_dialog import run_package_installer
+        return 0 if run_package_installer(path) else 1
+    except Exception as exc:  # noqa: BLE001
+        _show_native_message("无法打开更新包安装器：\n%r" % (exc,))
         return 1
 
 
@@ -339,6 +380,20 @@ def _strip_relaunch_wait(argv=None):
 
 
 def main():
+    # ── 后台更新服务模式（--update-service）────────────────────────────
+    # 必须**最先**判定：服务态没有桌面，绝不能初始化 Qt / 建单实例互斥量 /
+    # 弹 splash（规格 §2.1、U08）。`sc start Lvus` 若拿不到
+    # StartServiceCtrlDispatcherW 的响应就会报 1053「服务没有及时响应启动
+    # 或控制请求」，所以这里连 boot_log 之外的东西一个都不碰。
+    if "--update-service" in sys.argv:
+        from utils.update_service import run_service
+        sys.exit(run_service())
+
+    # 控制台调试模式（--update-service-console）：跑同一个循环但不注册 SCM
+    if "--update-service-console" in sys.argv:
+        from utils.update_service import main as _service_console_main
+        sys.exit(_service_console_main())
+
     # ── 更新器模式（--apply-update <staging_dir>）────────────────────────
     # 必须最先判定：此模式**不加载 Qt、不进单实例锁、不显示任何窗口**，
     # 只负责「等待旧进程退出 → 替换文件 → 拉起新版本 → 自身退出」。
@@ -384,6 +439,12 @@ def main():
     install_lang_path = _parse_install_lang_args()
     if install_lang_path is not None:
         sys.exit(_run_install_lang(install_lang_path))
+
+    # 更新包安装器模式（--install-package <path>）：双击 .lkp 文件关联走这里。
+    # 同样必须在 _parse_file_argument 之前判定（.lkp 不在文档扩展名里）。
+    install_package_path = _parse_install_package_args()
+    if install_package_path is not None:
+        sys.exit(_run_install_package(install_package_path))
 
     # 缩略图预读子进程（--thumbnail-worker）：纯 fitz 无头循环，不加载 Qt。
     # 必须最先判定，单独路由，绝不经过单实例锁，也不导入 gui 包。

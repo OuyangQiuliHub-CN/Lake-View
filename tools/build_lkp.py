@@ -128,9 +128,9 @@ def _lkp_filename(version: str, build_code: str, update_type: str) -> str:
     stamp = "%02d%02d%02d" % (now.year % 100, now.month, now.day)
     kind = str(update_type or "feature").strip().lower()
     if _is_major_release(str(build_code or "")):
-        suffix = str(build_code)
-    else:
-        suffix = _TYPE_CODE.get(kind, "1")
+        # 年度更新（27H1 这类）**不带 KB 前缀**，签名就是构建号本身
+        return "%s.lkp" % build_code
+    suffix = _TYPE_CODE.get(kind, "1")
     return "KB%s%s.lkp" % (stamp, suffix)
 
 
@@ -197,7 +197,59 @@ def main() -> int:
     os.replace(tmp, target)
     print("  .lkp 已生成: %s（%d 文件，%.1f MB）"
           % (os.path.basename(target), len(files_meta), size_mb))
+    _write_index(target, version, build_code, update_type)
     return 0
+
+
+def _write_index(target: str, version: str, build_code: str, update_type: str) -> None:
+    """维护补丁索引 ``index.xml``（与 `.lkp` 同目录）。
+
+    为什么用 XML 而不是 JSON：这是**发布侧的交换格式**，要能被手工编辑、
+    被非 Python 工具读取、被差分脚本按节点处理；JSON 对"追加一个包"不够
+    直观。客户端只做只读解析，不关心节点顺序。
+
+    结构（``<lkp-index version="1">`` 下每个 ``<package>`` 一条，最新在最前）：
+        file / version / build / type / released / sha256 / size
+    """
+    import datetime as _dt
+    import xml.etree.ElementTree as ET
+
+    index_path = os.path.join(os.path.dirname(target), "index.xml")
+    root = ET.Element("lkp-index", {"version": "1"})
+    records = []
+    if os.path.isfile(index_path):
+        try:
+            old_root = ET.parse(index_path).getroot()
+            for node in list(old_root.findall("package")):
+                records.append(dict(node.attrib))
+        except Exception:  # noqa: BLE001 - 旧索引损坏则重建，不影响出包
+            records = []
+
+    with open(target, "rb") as fh:
+        digest = hashlib.sha256()
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            digest.update(chunk)
+
+    entry = {
+        "file": os.path.basename(target),
+        "version": version,
+        "build": build_code,
+        "type": update_type,
+        "released": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
+        "sha256": digest.hexdigest(),
+        "size": str(os.path.getsize(target)),
+    }
+    # 同一版本/构建号覆盖旧记录（重打包不产生重复条目）
+    records = [r for r in records
+               if not (r.get("version") == version and r.get("build") == build_code)]
+    records.insert(0, entry)
+
+    for item in records:
+        ET.SubElement(root, "package", item)
+    ET.indent(root, space="  ")
+    tree = ET.ElementTree(root)
+    tree.write(index_path, encoding="utf-8", xml_declaration=True)
+    print("  index.xml 已更新（%d 个补丁包）" % len(records))
 
 
 if __name__ == "__main__":
