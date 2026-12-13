@@ -90,14 +90,29 @@ def _read_url(url: str, proxy: str = "", opener=None,
     try:
         client = opener if opener is not None else _build_opener(proxy)
         if hasattr(client, "open"):
-            response = client.open(url, timeout=timeout)
-            try:
-                data = response.read()
-            finally:
+            # 直连失败自动尝试内置加速节点（语言包 KB 级，重试成本极低）
+            from utils.net_mirror import candidates as _candidates
+            data = None
+            last = None
+            for candidate in _candidates(url):
                 try:
-                    response.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                    response = client.open(candidate, timeout=timeout)
+                    try:
+                        data = response.read()
+                    finally:
+                        try:
+                            response.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                    break
+                except urllib.error.HTTPError as exc:
+                    if exc.code == 404:
+                        raise
+                    last = exc
+                except Exception as exc:  # noqa: BLE001
+                    last = exc
+            if data is None:
+                raise last if last is not None else urllib.error.URLError("无可用候选地址")
         else:
             data = client(url)
         if not isinstance(data, (bytes, bytearray)):

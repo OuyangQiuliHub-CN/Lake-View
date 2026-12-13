@@ -629,6 +629,35 @@ def _no_release_info(current_version: str, channel: str) -> UpdateInfo:
     )
 
 
+def _open_with_mirrors(opener, url: str, headers: dict, timeout: float,
+                       mirrors=None):
+    """按「直连 + 镜像」顺序打开 URL，返回第一个成功的响应。
+
+    规则（来自实测）：
+      * **404 直接抛**——仓库/版本不存在是确定性结果，试镜像没有意义；
+      * 403/5xx/连接错误**继续试下一个**：公共镜像对 API 的支持不一致
+        （实测 ghfast.top 对 api.github.com 返回 403，gh-proxy.com 返回 200）；
+      * 全部失败时抛**最后一个**异常，由调用方按原逻辑分类提示。
+    """
+    from utils.net_mirror import candidates as _candidates
+    last = None
+    tried = 0
+    for candidate in _candidates(url, mirrors):
+        tried += 1
+        request = urllib.request.Request(candidate, headers=headers, method="GET")
+        try:
+            return opener.open(request, timeout=timeout)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise
+            last = exc
+        except Exception as exc:  # noqa: BLE001 - 连接失败/超时都换下一个
+            last = exc
+    if last is not None:
+        raise last
+    raise urllib.error.URLError("没有可用的候选地址（%d 个）" % tried)
+
+
 def check_for_update(current_version: str,
                      channel: str = CHANNEL_RELEASE,
                      *,
@@ -681,16 +710,18 @@ def check_for_update(current_version: str,
         _apply_proxy(opener, proxies)
 
     url = API_LATEST_URL if chan == CHANNEL_RELEASE else API_RELEASES_URL
-    request = urllib.request.Request(
-        url,
-        headers={"User-Agent": USER_AGENT, "Accept": _ACCEPT},
-        method="GET",
-    )
-
-    # 4) 发起请求 —— 任何异常都在这里被吃掉
+    # 4) 发起请求：直连失败自动尝试内置加速节点（用户可在设置里覆盖）
+    #    —— 任何异常都在这里被吃掉
     response = None
     try:
-        response = opener.open(request, timeout=timeout)
+        try:
+            from utils.config import AppConfig as _Cfg
+            _mirrors = _Cfg().get_github_mirrors()
+        except Exception:  # noqa: BLE001 - 读不到就用内置默认
+            _mirrors = None
+        response = _open_with_mirrors(
+            opener, url, {"User-Agent": USER_AGENT, "Accept": _ACCEPT},
+            timeout, _mirrors)
         raw = response.read()
     except urllib.error.HTTPError as exc:
         detail = ""

@@ -38,8 +38,10 @@ UPDATE_TYPE_LABELS = {
     "other": "其他更新",
 }
 
-_BUILD_RE = re.compile(r"构建号[：:]\s*([0-9A-Za-z_.\-]+)")
-_TYPE_RE = re.compile(r"更新类型[：:]\s*([^\s|｜\n]+)")
+#: ⚠️ body 里是 markdown 粗体（`**构建号**：26H13`），\`**\` 夹在标签与冒号之间，
+#:    正则必须允许它，否则永远解析不出来（首版就是这样：显示「—」）。
+_BUILD_RE = re.compile(r"构建号\**\s*[：:]\s*([0-9A-Za-z_.\-]+)")
+_TYPE_RE = re.compile(r"更新类型\**\s*[：:]\s*([^\s|｜\n*]+)")
 
 
 def parse_release_meta(info) -> tuple:

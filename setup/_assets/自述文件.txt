@@ -1,84 +1,28 @@
-﻿Lake View（Lake Office WorkSeries）自述文件
-
-写在前面
-
-这款产品源于一个临时想法，前后打磨了大约一年，如今终于要向公众面世了。
-它基于 Python 开发，以 AGPL 协议开源发布。这是我第一次使用 GitHub，
-还有很多地方不熟练，请多包涵。
-
-想体验完整版本，可以在 GitHub 搜索「Lake View」或
-「Lake View（Lake Office WorkSeries）」下载正式版安装包，也可以直接向我索取。
-
-如果你喜欢这个项目，请点一个 Star。
-
-使用中遇到问题，欢迎直接联系我，或发邮件到 ouyang_developer2018@outlook.com
-反馈。写信时请注明来意、写好标题、认真写清邮件内容，非常感谢。
-
-在 GitHub 上反馈问题也许不会被及时看到——因为我对 GitHub 的使用还不太熟练，
-邮件会更稳妥一些。
-
-产品虽然打磨了许久，但大部分由 AI 开发、少部分由我手搓，因此项目中可能存在
-较为隐秘的 bug。只要反馈，我都会认真解决，非常感谢！
-
-────────────────────────────────────────
+﻿Lake View PDF 查看器 自述文件
 
 版本信息
 
-版本：1.7.0（首个正式发布版）
+版本：1.3.0（构建代号 26H9，构建号 20260920）
 发布者：OuyangQiuli
-界面框架：PySide6（LGPL-3.0）  PDF 引擎：PyMuPDF（AGPL-3.0）
 
 软件简介
 
-Lake View 是一款轻量、安静的 Windows 桌面文档查看器，不止能看 PDF：
-Markdown、纯文本、网页与常见图片格式都可以直接打开。
-
-功能特性
-
-文档
-  · PDF —— 高质量渲染，文本选择与复制、页码跳转、缩略图页码栏、打印
-  · Markdown / TXT —— Markdown 渲染为排版文档；TXT 原样显示（UTF-8 / GBK 自动容错）
-  · HTML / MHTML —— 基于 QtWebEngine 的网页渲染
-  · 图片 —— PNG / JPEG / BMP / GIF / TIFF / WebP / SVG / ICO / HEIC 等
-  · 动图 —— GIF / 动态 WebP / APNG 可直接播放，缩放跟随窗口
-  · iPhone 实况照片 —— HEIC 加同名 MOV，可在「查看 → 播放实况照片」播放动态部分
-
-交互
-  · 多标签页并行打开多个文档；单实例运行（再次双击文件在已有窗口新建标签页）
-  · 鼠标滚轮缩放、适应窗口、Ctrl + 滚轮以光标为锚点缩放
-  · 文本选择与复制；手型 / 选择两种交互模式
-  · 批注：画笔与荧光笔，笔形光标，浮动工具栏可拖动并自动吸附
-  · 全屏放映（无边框、无透明效果的纯色背景）
-  · 双通道自动更新（Release / Beta），支持差异更新与代理
+Lake View 是一款桌面 PDF 查看器，支持 PDF 文件关联、页面渲染与缩放、打印等基础能力。
 
 系统要求
 
-操作系统：Windows 11 25H2（build 26200）及以上，仅 64 位
-运行环境：本版本基于 PySide6 构建，无需额外安装运行库
+操作系统：Windows 10 及以上（64 位，x64 / ARM64），不支持 32 位（x86）系统。
+运行环境：本版本基于 PyQt6 构建，无需额外安装运行库。
 
-⚠️ Windows 7 / 8.1 兼容版（PyQt5）已于早期版本停止维护，不再分发。
+版本说明
 
+本包为 M 版（正式版），面向 Windows 10 及以上用户；Windows 7–8.1 请改用 C 版安装包。
 安装说明
 
-1. 运行安装程序，按向导提示选择安装目录（默认 C://Program Files\Lake\Lake View）；
-2. 首次安装会询问是否创建桌面快捷方式；升级安装会自动复用原有目录，不再询问；
+1. 运行安装程序，按向导提示选择安装目录（默认 C:\Program Files\Lake\Lake View）；
+2. 可在向导中勾选创建桌面快捷方式、关联 PDF 文件；
 3. 安装前请关闭正在运行的 Lake View。
-4. 安装器**不再注册任何默认打开方式**。如需用本程序打开某类文件，请在
-   「Windows 设置 → 应用 → 默认应用」中选择，或在设置页使用直达入口。
 
 卸载说明
 
-通过「设置 → 应用 → 安装的应用」中的卸载项，或开始菜单中的卸载快捷方式即可卸载。
-卸载会删除安装目录与注册表项；若想保留个人设置，请先备份
-%USERPROFILE%\.lake_view 目录。
-
-开源许可
-
-本软件以 GNU Affero General Public License v3 or later（AGPL-3.0-or-later）发布。
-完整条款见安装目录下的 LICENSE 文件，第三方组件许可见 THIRD-PARTY-NOTICES.md。
-源代码地址：https://github.com/OuyangQiuliHub-CN/Lake-View
-
-反馈与联系
-
-邮箱：ouyang_developer2018@outlook.com
-项目主页：https://github.com/OuyangQiuliHub-CN/Lake-View
+通过"设置 - 应用 - 安装的应用"中的卸载项，或开始菜单中的卸载快捷方式即可完成卸载。

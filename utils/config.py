@@ -306,6 +306,20 @@ class AppConfig:
     # （双通道检查、逐文件 sha256 差异计划、独立更新器进程），
     # 这里只补配置读写与代理 URL 拼装，供设置页「更新」页签使用。
 
+    # ── GitHub 加速节点（检查更新与下载共用）──────────────────────
+    def get_github_mirrors(self):
+        """镜像列表：``None`` = 用内置默认；``[]`` = 只用直连。"""
+        value = self._config.get("github_mirrors")
+        if value is None:
+            return None
+        if isinstance(value, list):
+            return [str(v) for v in value]
+        return None
+
+    def set_github_mirrors(self, mirrors) -> None:
+        self._config["github_mirrors"] = [str(m) for m in (mirrors or [])]
+        self._save_config()
+
     # ── 自动检查更新（启动后后台静默检查）──────────────────────────
     def is_auto_check_update(self) -> bool:
         """是否在启动后自动检查更新（默认 True）。"""

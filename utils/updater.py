@@ -667,6 +667,93 @@ def _file_size(path: str) -> int:
         return 0
 
 
+def _download_chunked(opener, urls, target: str, size: int, *,
+                      workers: int = 4, timeout: float = 30.0,
+                      cancel=None, progress=None) -> bool:
+    """Range 分块并行下载到 ``target``（**已有 .part 时不走这里**）。
+
+    为什么不直接用多线程续传：多线程 + 断点续传的状态机太容易出错（每块都要
+    单独记偏移）。这里的边界很清楚：
+
+      * **没有 .part**（首次下载大文件）→ 分 ``workers`` 块并行拉；
+      * **有 .part**（上次中断）→ 交给原有串行续传，保证不拼坏数据；
+      * 任一块失败 → 返回 False，调用方回退串行，绝不产出半个文件。
+
+    Returns:
+        bool: True 表示已完整写入并通过大小校验。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    if size <= 0 or not urls:
+        return False
+    # 块大小至少 1 MB，避免为小文件开一堆连接
+    workers = max(1, min(int(workers), max(1, size // (1024 * 1024))))
+    if workers <= 1:
+        return False
+    step = (size + workers - 1) // workers
+    ranges = []
+    start = 0
+    while start < size:
+        end = min(size - 1, start + step - 1)
+        ranges.append((start, end))
+        start = end + 1
+
+    def _fetch(span):
+        begin, end = span
+        if cancel is not None:
+            try:
+                if cancel():
+                    raise RuntimeError("cancelled")
+            except Exception:  # noqa: BLE001
+                pass
+        last = None
+        for candidate in urls:
+            try:
+                request = urllib.request.Request(
+                    candidate, headers={"Range": "bytes=%d-%d" % (begin, end)})
+                response = opener.open(request, timeout=timeout)
+                try:
+                    status = getattr(response, "status", None) or getattr(response, "code", 0)
+                    data = response.read()
+                finally:
+                    try:
+                        response.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+                if status != 206 or len(data) != (end - begin + 1):
+                    raise IOError("分块响应异常（status=%s len=%d）" % (status, len(data)))
+                return data
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+        raise IOError("分块下载失败: %r" % (last,))
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            futures = [pool.submit(_fetch, span) for span in ranges]
+            blobs = []
+            got = 0
+            for future, span in zip(futures, ranges):
+                blob = future.result()
+                blobs.append(blob)
+                got += len(blob)
+                if progress is not None:
+                    try:
+                        progress(got, size, os.path.basename(target))
+                    except Exception:  # noqa: BLE001
+                        pass
+        payload = b"".join(blobs)
+        if len(payload) != size:
+            return False
+        part = target + ".part"
+        with open(part, "wb") as fh:
+            fh.write(payload)
+        os.replace(part, target)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 任一块失败即回退串行
+        print("分块下载回退串行（%s）: %r" % (os.path.basename(target), exc))
+        return False
+
+
 def download_files(plan: Any,
                    base_url: str,
                    dest_dir: str,
@@ -788,6 +875,32 @@ def download_files(plan: Any,
 
         part = target + ".part"
         existing = _file_size(part) if os.path.isfile(part) else 0
+        # 大文件首次下载：优先分块并行（多线程）；失败自动回退下面的串行逻辑
+        if existing == 0 and expected_size >= 8 * 1024 * 1024:
+            try:
+                from utils.net_mirror import candidates as _cand
+                _par_urls = _cand(_asset_url(base_url, rel))
+            except Exception:  # noqa: BLE001 - 镜像模块不可用时只直连
+                _par_urls = [_asset_url(base_url, rel)]
+            if _download_chunked(opener_obj, _par_urls, target,
+                                 expected_size, workers=4, timeout=timeout,
+                                 cancel=should_cancel, progress=progress):
+                if expected_sha:
+                    try:
+                        if sha256_file(target) != expected_sha:
+                            print("分块下载校验失败，回退串行: %s" % rel)
+                        else:
+                            succeeded.append(rel)
+                            done_bytes += expected_size
+                            notify(rel)
+                            continue
+                    except Exception:  # noqa: BLE001
+                        pass
+                else:
+                    succeeded.append(rel)
+                    done_bytes += expected_size
+                    notify(rel)
+                    continue
         if existing and expected_size and existing >= expected_size:
             # 半截文件已经比完整文件还大 —— 不可信，从头来
             try:
@@ -802,11 +915,33 @@ def download_files(plan: Any,
 
         url = _asset_url(base_url, rel)
         response = None
+        # 直连失败自动尝试内置加速节点（如 gh-proxy.com / ghfast.top）。
+        # Range 头会原样透传，所以断点续传在镜像下同样有效。
         try:
-            request = urllib.request.Request(url, headers=headers)
-            response = opener_obj.open(request, timeout=timeout)
-        except Exception as exc:  # noqa: BLE001 - 单文件失败不中断整体
-            print("下载失败 %s: %r" % (rel, exc))
+            from utils.net_mirror import candidates as _candidates
+            try:
+                from utils.config import AppConfig as _Cfg
+                _mirrors = _Cfg().get_github_mirrors()
+            except Exception:  # noqa: BLE001
+                _mirrors = None
+            _urls = _candidates(url, _mirrors) if _mirrors is not None else _candidates(url)
+        except Exception:  # noqa: BLE001 - 镜像模块不可用时退回直连
+            _urls = [url]
+        _last_exc = None
+        for _candidate in _urls:
+            try:
+                request = urllib.request.Request(_candidate, headers=headers)
+                response = opener_obj.open(request, timeout=timeout)
+                break
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    _last_exc = exc
+                    break
+                _last_exc = exc
+            except Exception as exc:  # noqa: BLE001
+                _last_exc = exc
+        if response is None:
+            print("下载失败 %s: %r" % (rel, _last_exc))
             if errors is not None:
                 errors.append(rel)
             continue
