@@ -112,6 +112,24 @@ def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def _user_agent() -> str:
+    """HTTP User-Agent（GitHub raw 与 Release 资产都要求带 UA）。"""
+    try:
+        from utils.auto_update import USER_AGENT
+        return USER_AGENT
+    except Exception:  # noqa: BLE001 - 版本模块不可用也不影响下载
+        return "LakeView-UpdateService/1.0"
+
+
+def _remove_quietly(path: str) -> None:
+    """删文件，失败静默（服务里任何清理动作都不值得抛异常）。"""
+    try:
+        if path and os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
+
+
 # ── 补丁索引 index.xml（规格 §5.3）──────────────────────────────────
 
 #: 补丁索引地址：``tools/build_lkp.py`` 把 ``index.xml`` 写到仓库固定路径
@@ -229,6 +247,11 @@ def parse_index_xml(data: Any) -> List[Dict[str, Any]]:
             "sha256": attrs["sha256"].lower(),
             "size": size,
             "released": attrs.get("released", ""),
+            # 频道等级（可选）：``beta`` 表示测试包，只发给 beta 频道用户
+            "level": attrs.get("level", ""),
+            # ``tools/build_lkp.py`` 会写可选 url（发布到 Release 后的资产地址）；
+            # 为空时客户端按「索引同目录 + file」解析（工具里就是这么约定的）
+            "url": attrs.get("url", ""),
         })
     return packages
 
@@ -316,67 +339,11 @@ class ServiceLog:
 
 # ── 服务主体（纯逻辑，可离线测试）──────────────────────────────────
 
-#: 补丁索引（仓库内固定路径，服务与客户端都读它）。
-#: 用户明确「单独补丁仓库不能公开」，所以索引与 .lkp 都走主仓库：
-#: 索引在 main 分支的 patches/index.xml，包作为 Release 资产（latest 可匿名下载）。
-PATCH_INDEX_URL = (
-    "https://raw.githubusercontent.com/OuyangQiuliHub-CN/Lake-View/main/patches/index.xml")
-
-
-def _version_key(text: str):
-    """版本号 → 可比较元组（取所有数字段）；无法解析返回 None。
-
-    两种结构都要能吃：``1.8.1`` 与 ``27.1.1-27H1`` → (27,1,1,27,1)；
-    解析失败返回 None，调用方跳过该条，不影响其它包。
-    """
-    import re
-    parts = re.findall(r"\d+", str(text or ""))
-    return tuple(int(p) for p in parts) if parts else None
-
 
 def _pick_from_index(packages: list, current_version: str) -> dict:
-    """从索引里挑出版本高于当前、且最高的一个包（节点顺序无意义）。
-
-    版本比较用 ``utils.version`` 的宽松解析：新结构（27.1.1-27H1）与旧结构
-    （1.8.1）都可能出现，解析失败即跳过该条，绝不抛异常。
-    """
-    best = None
-    best_key = None
-    for item in packages or []:
-        version = str(item.get("version") or "").strip()
-        if not version:
-            continue
-        key = _version_key(version)
-        if key is None:
-            continue
-        if current_version:
-            cur = _version_key(current_version)
-            if cur is not None and key <= cur:
-                continue
-        if best_key is None or key > best_key:
-            best, best_key = item, key
-    return best or {}
-
-
-def parse_index_xml(data: bytes) -> list:
-    """解析 ``<lkp-index>``，返回 ``[{file,version,build,type,sha256,size,url}]``。
-
-    结构坏 / 缺节点 → 返回空列表（调用方据此跳过本轮，不写 ready.json）。
-    """
-    import xml.etree.ElementTree as ET
-    try:
-        root = ET.fromstring(data)
-    except Exception:  # noqa: BLE001
-        return []
-    if root.tag != "lkp-index":
-        return []
-    out = []
-    for node in root.findall("package"):
-        item = dict(node.attrib)
-        if not item.get("file") or not item.get("version"):
-            continue
-        out.append(item)
-    return out
+    """兼容旧调用：等价于 :func:`pick_package`（返回 ``{}`` 表示无更新）。"""
+    picked = pick_package(packages, current_version)
+    return picked or {}
 
 
 class ServiceRuntime:
@@ -390,7 +357,7 @@ class ServiceRuntime:
                  opener: Any = None, interval_hours: Optional[int] = None,
                  work_dir: str = "", logger: Optional[ServiceLog] = None,
                  current_version: str = "", index_url: str = "",
-                 proxy: Optional[str] = None):
+                 channel: str = "", proxy: Optional[str] = None):
         self.stop_event = stop_event or threading.Event()
         self.opener = opener
         self.interval_hours = (int(interval_hours) if interval_hours
@@ -399,6 +366,7 @@ class ServiceRuntime:
         self.log = logger or ServiceLog(os.path.join(self.work_dir, LOG_FILE_NAME))
         self._version = str(current_version or "")
         self.index_url = str(index_url or "") or globals()["index_url"]()
+        self._channel = str(channel or "")
         self._proxy = proxy
 
     # ── 配置 ────────────────────────────────────────────────
@@ -419,6 +387,17 @@ class ServiceRuntime:
             return self._version
         from utils.lkp_package import current_version
         return current_version()
+
+    @property
+    def channel(self) -> str:
+        """更新通道（``release`` / ``beta``）：决定是否接受索引里的测试包。"""
+        if self._channel:
+            return self._channel
+        try:
+            from utils.config import AppConfig
+            return AppConfig().is_update_channel()
+        except Exception:  # noqa: BLE001
+            return "release"
 
     def _proxy_url(self) -> str:
         """按配置拼代理 URL（HTTP 代理带认证；SOCKS 交给 ``utils.proxy``）。"""
@@ -442,123 +421,59 @@ class ServiceRuntime:
     def ready_path(self) -> str:
         return os.path.join(self.work_dir, READY_FILE_NAME)
 
-    # ── 单次检查 ────────────────────────────────────────────
-
-    def _pick_from_patch_index(self):
-        """读补丁索引并选包。返回 ``(picked_dict_or_empty, index_available)``。
-
-        ``index_available=False`` 表示索引本身拿不到/解析失败 → 调用方回退 API。
-        """
-        try:
-            opener = self.opener
-            if opener is None:
-                from urllib.request import build_opener
-                opener = build_opener()
-            resp = opener.open(PATCH_INDEX_URL, timeout=30)
-            try:
-                raw = resp.read()
-            finally:
-                try:
-                    resp.close()
-                except Exception:  # noqa: BLE001
-                    pass
-            packages = parse_index_xml(raw)
-            if not packages:
-                self.log.warn("补丁索引为空或解析失败，回退 Release API")
-                return {}, False
-            return _pick_from_index(packages, self.current_version), True
-        except Exception as exc:  # noqa: BLE001 - 索引不可达不算失败
-            self.log.warn("读取补丁索引失败：%r，回退 Release API" % (exc,))
-            return {}, False
+    # ── 单次检查（规格 §5.3：以 index.xml 为准）────────────────────
 
     def tick(self) -> Dict[str, Any]:
-        """做一次「检查 + 有必要就下载」，**绝不抛异常**（规格 §2.2）。
+        """做一次「读索引 → 选最高可用包 → 下载校验」，**绝不抛异常**。
 
         Returns:
-            ``{"ok": bool, "available": bool, "version": str,
+            ``{"ok": bool, "available": bool, "version": str, "file": str,
             "path": str, "error": str}``。
         """
-        result: Dict[str, Any] = {"ok": False, "available": False,
-                                  "version": "", "path": "", "error": ""}
+        result: Dict[str, Any] = {"ok": False, "available": False, "version": "",
+                                  "file": "", "path": "", "error": ""}
         started = time.time()
         try:
-            # ① 优先走**补丁索引**（主仓库 patches/index.xml）：
-            #    .lkp 独立发布、索引固定路径；索引拿不到或没有更高版本才回退
-            #    GitHub Release API —— 避免单一通道故障导致服务"永远不更新"。
-            picked, index_ok = self._pick_from_patch_index()
-            if index_ok:
-                # 测试更新只发给 beta 频道用户（release 用户永远看不到）
-                if picked and str(picked.get("level") or "").lower() == "beta" \
-                        and str(self.channel or "").lower() != "beta":
-                    self.log.info("跳过测试更新（当前为 %s 频道）" % self.channel)
-                    picked = {}
-                if not picked:
-                    result["ok"] = True
-                    self.log.info("索引中已无更高版本（当前 %s）"
-                                  % (self.current_version or "?"))
-                    return result
-                name = str(picked.get("file") or "")
-                url = str(picked.get("url") or "").strip()
-                if not url:
-                    # 索引未写 url → 用 Release latest 下载地址（主仓库公开可匿名）
-                    url = ("https://github.com/OuyangQiuliHub-CN/Lake-View/"
-                           "releases/latest/download/%s" % name)
-                self.log.info("索引命中新版本 %s（%s）"
-                              % (picked.get("version"), name))
-                asset = {"name": name, "url": url,
-                         "size": int(picked.get("size") or 0)}
-                path = self._download(asset)
-                if not path:
-                    result["error"] = "下载失败：%s" % name
-                    return result
-                result.update({"ok": True, "available": True,
-                               "version": str(picked.get("version") or ""),
-                               "path": path})
-                self._write_ready(result["version"], path, "patch-index")
-                return result
-
-            from utils import auto_update
             version = self.current_version
-            channel = self.channel
-            proxy = self._proxy_url()
-            self.log.info("开始检查更新（当前 %s，通道 %s）" % (version or "?", channel))
-
-            if self.opener is None:
-                info = auto_update.check_for_update(version, channel, proxy=proxy)
-            else:
-                info = auto_update.check_for_update(version, channel,
-                                                    proxy=proxy, opener=self.opener)
-
-            if info.error:
-                result["error"] = info.error
-                self.log.warn("检查更新失败：%s（%.1f 秒后进入下一轮等待）"
-                              % (info.error, time.time() - started))
+            if parse_version_loose(version) is None:
+                # 版本号解析失败 → 跳过该轮，绝不让服务崩（规格 §5.2）
+                result["error"] = "当前版本号无法解析：%r" % (version,)
+                self.log.warn(result["error"] + "，本轮跳过")
                 return result
 
-            result["ok"] = True
-            if not info.available:
-                self.log.info("已是最新版本（远端 %s）" % (info.latest_version or "?"))
+            self.log.info("开始检查补丁索引（当前 %s）" % version)
+            packages = self._fetch_index()
+            if packages is None:
+                result["error"] = "补丁索引不可用（本轮跳过，ready.json 不变）"
                 return result
 
-            result["available"] = True
-            result["version"] = str(info.latest_version or "")
-            self.log.info("发现新版本 %s（通道 %s）"
-                          % (info.latest_version or "?", info.channel))
-
-            asset = (auto_update.pick_asset(info, ".lkp")
-                     or auto_update.pick_asset(info, ".exe"))
-            if not asset:
-                result["error"] = "该版本没有可下载的安装包"
-                self.log.warn(result["error"])
+            picked = pick_package(packages, version)
+            if picked and str(picked.get("level") or "").lower() == "beta" \
+                    and str(self.channel or "").lower() != "beta":
+                # 测试包只发给 beta 频道用户（release 用户永远看不到）
+                self.log.info("跳过测试更新 %s（当前为 %s 频道）"
+                              % (picked.get("file") or "?", self.channel))
+                picked = None
+            if not picked:
+                result["ok"] = True
+                self.log.info("索引中已无更高版本（%d 个包，当前 %s，%.1f 秒）"
+                              % (len(packages), version, time.time() - started))
                 return result
 
-            path = self._download(asset)
+            name = str(picked.get("file") or "")
+            result["version"] = str(picked.get("version") or "")
+            result["file"] = name
+            self.log.info("索引命中新补丁 %s（版本 %s / 构建 %s / 类型 %s）"
+                          % (name or "?", result["version"] or "?",
+                             picked.get("build") or "?", picked.get("type") or "?"))
+
+            path = self._download(picked)
             if not path:
-                result["error"] = "下载失败：%s" % (asset.get("name") or "?")
+                result["error"] = "下载或校验失败：%s" % (name or "?")
                 return result
 
-            result["path"] = path
-            self._write_ready(result["version"], path, info.channel)
+            result.update({"ok": True, "available": True, "path": path})
+            self._write_ready(picked, path)
             self.log.info("已下载 %s → %s，ready.json 已更新"
                           % (os.path.basename(path), self.ready_path()))
             return result
@@ -567,19 +482,69 @@ class ServiceRuntime:
             self.log.error(result["error"])
             return result
 
-    def _download(self, asset: Dict[str, Any]) -> str:
-        """把资产下载到 ``downloads/``（先 ``.part`` 再改名）。
+    def _fetch_index(self) -> Optional[List[Dict[str, Any]]]:
+        """取并严格解析 ``index.xml``。
 
         Returns:
-            本地绝对路径；失败返回空串（原因已写日志）。
+            包列表（可能为空）；**失败返回 ``None``**——已记日志，调用方跳过
+            本轮且**不改** ``ready.json``（规格 §5.3）。
         """
-        name = os.path.basename(str(asset.get("name") or ""))
-        url = str(asset.get("url") or "")
-        if not name or not url:
-            self.log.warn("资产信息不完整（name=%r url=%r）" % (name, url))
+        opener = self._download_opener()
+        if opener is None:
+            self.log.warn("没有可用的网络 opener，跳过本轮")
+            return None
+
+        response = None
+        try:
+            import urllib.request
+            request = urllib.request.Request(
+                self.index_url, headers={"User-Agent": _user_agent()})
+            response = opener.open(request, timeout=30.0)
+            raw = response.read(INDEX_MAX_BYTES + 1)
+        except Exception as exc:  # noqa: BLE001 - 网络错误只记录
+            self.log.warn("读取补丁索引失败（本轮跳过）：%r" % (exc,))
+            return None
+        finally:
+            try:
+                if response is not None:
+                    response.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+        if len(raw) > INDEX_MAX_BYTES:
+            self.log.error("补丁索引超过 %d 字节上限，本轮跳过" % INDEX_MAX_BYTES)
+            return None
+        try:
+            packages = parse_index_xml(raw)
+        except LkpIndexError as exc:
+            self.log.error("补丁索引格式错误（本轮跳过，ready.json 保持不变）：%s" % exc)
+            return None
+        self.log.info("补丁索引解析成功（%d 个包）" % len(packages))
+        return packages
+
+    def _download(self, package: Dict[str, Any]) -> str:
+        """下载索引条目对应的补丁，**逐块算 sha256 并核对 size**。
+
+        ``url`` 优先用索引里的属性；为空时按「索引同目录 + file」解析
+        （与 ``tools/build_lkp.py`` 的约定一致）。
+
+        Returns:
+            本地绝对路径；sha256/size 不符或网络失败 → 删掉临时文件、返回
+            空串（规格 §5.3「不符即弃用并记日志」）。
+        """
+        name = str(package.get("file") or package.get("name") or "")
+        name = os.path.basename(name).replace("\\", "_").replace("/", "_")
+        if not name:
+            self.log.warn("索引条目缺少 file 属性")
             return ""
-        # 文件名安全：只留 basename 且去掉路径分隔符（防目录穿越）
-        name = name.replace("\\", "_").replace("/", "_")
+        from urllib.parse import urljoin
+        url = str(package.get("url") or "").strip() or urljoin(self.index_url, name)
+        try:
+            expected_sha = str(package.get("sha256") or "").lower()
+            expected_size = int(package.get("size") or 0)
+        except (TypeError, ValueError):
+            expected_sha, expected_size = "", 0
+
         folder = self.downloads_dir()
         try:
             os.makedirs(folder, exist_ok=True)
@@ -588,10 +553,6 @@ class ServiceRuntime:
             return ""
         target = os.path.join(folder, name)
         part = target + ".part"
-        try:
-            expected = int(asset.get("size") or 0)
-        except (TypeError, ValueError):
-            expected = 0
 
         opener = self._download_opener()
         if opener is None:
@@ -600,28 +561,27 @@ class ServiceRuntime:
 
         response = None
         written = 0
+        digest = hashlib.sha256()
+        interrupted = False
         try:
             import urllib.request
-            from utils.auto_update import USER_AGENT
-            request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+            request = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
             response = opener.open(request, timeout=60.0)
             with open(part, "wb") as handle:
                 while True:
                     if self.stop_event.is_set():
                         self.log.warn("下载被服务停止打断：%s" % name)
+                        interrupted = True
                         break
                     block = response.read(_CHUNK)
                     if not block:
                         break
                     handle.write(block)
+                    digest.update(block)
                     written += len(block)
         except Exception as exc:  # noqa: BLE001 - 网络错误只记录
             self.log.error("下载 %s 失败：%r" % (name, exc))
-            try:
-                if os.path.isfile(part):
-                    os.remove(part)
-            except OSError:
-                pass
+            _remove_quietly(part)
             return ""
         finally:
             try:
@@ -630,18 +590,27 @@ class ServiceRuntime:
             except Exception:  # noqa: BLE001
                 pass
 
-        if expected and written != expected:
-            self.log.warn("%s 的大小与远端不符（远端 %d，实际 %d），丢弃"
-                          % (name, expected, written))
-            try:
-                os.remove(part)
-            except OSError:
-                pass
+        if interrupted:
+            _remove_quietly(part)
+            return ""
+
+        actual_sha = digest.hexdigest()
+        # 规格 §5.3：sha256 与 size 都要校验，不符即弃用
+        if expected_size and written != expected_size:
+            self.log.warn("%s 的大小与索引不符（索引 %d，实际 %d），弃用"
+                          % (name, expected_size, written))
+            _remove_quietly(part)
+            return ""
+        if expected_sha and actual_sha != expected_sha:
+            self.log.warn("%s 的 sha256 与索引不符（索引 %s…，实际 %s…），弃用"
+                          % (name, expected_sha[:12], actual_sha[:12]))
+            _remove_quietly(part)
             return ""
         try:
             os.replace(part, target)
         except OSError as exc:
             self.log.error("下载落盘失败 %s：%r" % (name, exc))
+            _remove_quietly(part)
             return ""
         return target
 
@@ -660,13 +629,18 @@ class ServiceRuntime:
             self.log.error("构造网络 opener 失败：%r" % (exc,))
             return None
 
-    def _write_ready(self, version: str, path: str, channel: str) -> bool:
-        """写 ``ready.json``（``{"version","path","checked_at"}``，原子改名）。"""
+    def _write_ready(self, package: Dict[str, Any], path: str) -> bool:
+        """写 ``ready.json``：``file``/``version``/``build``/``type``/``sha256``
+        /``checked_at``（下载完成时间）+ ``path``/``size``（规格 §5.3）。"""
         data = {
-            "version": str(version or ""),
+            "file": str(package.get("file") or ""),
+            "version": str(package.get("version") or ""),
+            "build": str(package.get("build") or ""),
+            "type": str(package.get("type") or ""),
+            "sha256": str(package.get("sha256") or "").lower(),
+            "size": int(package.get("size") or 0),
             "path": str(path or ""),
             "checked_at": _now_iso(),
-            "channel": str(channel or ""),
         }
         target = self.ready_path()
         tmp = target + ".tmp"
@@ -680,11 +654,7 @@ class ServiceRuntime:
             return True
         except Exception as exc:  # noqa: BLE001
             self.log.error("写 ready.json 失败：%r" % (exc,))
-            try:
-                if os.path.isfile(tmp):
-                    os.remove(tmp)
-            except OSError:
-                pass
+            _remove_quietly(tmp)
             return False
 
     # ── 循环 ────────────────────────────────────────────────
