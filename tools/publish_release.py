@@ -133,7 +133,13 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001 - 补头失败不影响发布
         print("  补 body 头失败:", exc)
     # 资产名 -> id（用于「替换」：同名资产要先删除再上传，否则 GitHub 返回 422）
-    existing = {a["name"]: a["id"] for a in (rel.get("assets") or [])}
+    # ⚠️ GitHub 会把资产名里的**空格替换成点**（本地 `Lake View_1.8.1.exe` →
+    #    远程 `Lake.View_1.8.1.exe`）。不规范化比较就会「以为远程没有同名资产」，
+    #    不删旧文件直接上传 → HTTP 422 already_exists（2026-12-13 实测踩到）。
+    def _norm_asset(name: str) -> str:
+        return str(name or "").replace(" ", ".").strip().lower()
+
+    existing = {_norm_asset(a["name"]): a["id"] for a in (rel.get("assets") or [])}
     replace = os.environ.get("LAKEVIEW_RELEASE_REPLACE", "").lower() in ("1", "true", "yes")
 
     assets = []
@@ -150,14 +156,14 @@ def main() -> int:
 
     for path in assets:
         name = os.path.basename(path)
-        if name in existing:
+        if _norm_asset(name) in existing:
             if not replace:
                 print("跳过（已存在）:", name)
                 continue
             # 替换模式：先删除旧资产（同名资产不能重复上传）
             st_del, _ = api(op, token, "DELETE",
                             "https://api.github.com/repos/%s/%s/releases/assets/%d"
-                            % (OWNER, REPO, existing[name]))
+                            % (OWNER, REPO, existing[_norm_asset(name)]))
             print("  已删除旧资产 %s (HTTP %s)" % (name, st_del))
         size_mb = os.path.getsize(path) / 1048576.0
         print("上传 %s（%.1f MB）…" % (name, size_mb))

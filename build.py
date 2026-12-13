@@ -27,7 +27,9 @@ Lake View 一键构建脚本
     build.bat                      # 同上，由 build.bat 选择 M 解释器
 """
 
+import io
 import os
+import re
 import sys
 import shutil
 import subprocess
@@ -427,6 +429,23 @@ def ensure_doc_assets():
     """
     license_file = os.path.join(ASSETS_DIR, "使用条款.txt")
     if os.path.exists(license_file):
+        # 条款里的版本号**必须每次跟随构建**：此前是静态文本，截图里 1.8.1 的
+        # 安装器仍写着「版本 1.7.0（首个正式发布版）」（2026-12-13 用户发现）。
+        # iss 的 LicenseFile 不支持 {#变量}，只能构建时把占位符渲染成实际值。
+        try:
+            from utils.version import MAJOR_VERSION, VERSION
+            text = io.open(license_file, encoding="utf-8-sig").read()
+            rendered = (text.replace("{{VERSION}}", VERSION)
+                            .replace("{{BUILD_CODE}}", MAJOR_VERSION))
+            # 兼容历史硬编码（旧版无占位符时也纠正过来）
+            rendered = re.sub(r"版本 \d+\.\d+\.\d+（[^）]*）",
+                              "版本 %s（%s）" % (VERSION, MAJOR_VERSION),
+                              rendered, count=1)
+            if rendered != text:
+                io.open(license_file, "w", encoding="utf-8-sig").write(rendered)
+                log("使用条款.txt 版本号已渲染为 %s（%s）" % (VERSION, MAJOR_VERSION))
+        except Exception as exc:  # noqa: BLE001 - 渲染失败用原文，不阻断构建
+            log("警告：使用条款版本渲染失败 %r" % (exc,))
         return
     gen = os.path.join(ROOT, "_gen_assets.py")
     if not os.path.exists(gen):
