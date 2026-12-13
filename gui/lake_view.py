@@ -574,6 +574,41 @@ class _PageImageSaveWorker(QThread):
                     pass
 
 
+def parent_of(widget) -> str:
+    """诊断用：当前进程的可见顶层窗口数量与类型（判断是否叠了多个）。"""
+    try:
+        from PySide6.QtWidgets import QApplication as _App
+        tops = [w for w in _App.topLevelWidgets() if w.isVisible()]
+        return "%d个顶层:%s" % (len(tops), ",".join(type(w).__name__ for w in tops[:4]))
+    except Exception:  # noqa: BLE001 - PyQt5 环境或调用过早
+        try:
+            from PyQt5.QtWidgets import QApplication as _App5
+            tops = [w for w in _App5.topLevelWidgets() if w.isVisible()]
+            return "%d个顶层:%s" % (len(tops), ",".join(type(w).__name__ for w in tops[:4]))
+        except Exception:
+            return "未知"
+
+
+def _trace(msg: str) -> None:
+    """界面诊断日志：写 ``~/.lake_view/ui_trace.log``（安装目录在 Program Files
+    不可写，必须落用户目录）。带时间戳与 PID，便于对多次启动的窗口排序。
+
+    只在排查「两个设置窗口」这类重入问题时用，量很小（每次操作一行）。
+    """
+    try:
+        import datetime as _dt
+        import os as _os
+        folder = _os.path.join(_os.path.expanduser("~"), ".lake_view")
+        _os.makedirs(folder, exist_ok=True)
+        path = _os.path.join(folder, "ui_trace.log")
+        with open(path, "a", encoding="utf-8") as fh:
+            fh.write("%s [%d] %s\n" % (
+                _dt.datetime.now().strftime("%H:%M:%S.%f")[:-3],
+                _os.getpid(), msg))
+    except Exception:  # noqa: BLE001 - 诊断日志绝不能影响界面
+        pass
+
+
 def _system_langpack_code() -> str:
     """Windows 系统 UI 语言 → 语言包代码（BCP-47）。
 
@@ -1735,8 +1770,12 @@ class LakeViewViewer(QMainWindow):
             两组「确定/取消/应用」，2026-12-13 反复出现）。仅检查
             ``_settings_dialog`` 挡不住这种重入，必须在**进入前**置位。
         """
+        _trace("_show_settings 进入 tab=%r open=%r dialog=%r parent=%r"
+               % (tab_index, getattr(self, "_settings_open", False),
+                  getattr(self, "_settings_dialog", None), parent_of(self)))
         if getattr(self, "_settings_open", False):
             dialog = getattr(self, "_settings_dialog", None)
+            _trace("_show_settings 被锁拦住（已有一个在显示）")
             if dialog is not None:
                 try:
                     dialog.raise_()
@@ -1749,7 +1788,9 @@ class LakeViewViewer(QMainWindow):
         self._settings_open = True
         try:
             from gui.settings_dialog import SettingsDialog
+            _trace("_show_settings 创建 SettingsDialog")
             dialog = SettingsDialog(self, self)
+            _trace("_show_settings 创建完成 id=%x" % id(dialog))
             self._settings_dialog = dialog
             try:
                 if tab_index is not None:

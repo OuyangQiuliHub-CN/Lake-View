@@ -220,6 +220,16 @@ class SettingsDialog(QDialog):
         self._gpu_caps = None
         self._gpu_caps_thread = None
         self._gpu_probe_done = False
+        try:
+            import datetime as _dt, os as _os
+            _folder = _os.path.join(_os.path.expanduser("~"), ".lake_view")
+            _os.makedirs(_folder, exist_ok=True)
+            with open(_os.path.join(_folder, "ui_trace.log"), "a", encoding="utf-8") as _fh:
+                _fh.write("%s [%d] SettingsDialog 实例创建 id=%x parent=%r\n" % (
+                    _dt.datetime.now().strftime("%H:%M:%S.%f")[:-3],
+                    _os.getpid(), id(self), type(parent).__name__))
+        except Exception:  # noqa: BLE001 - 诊断日志不影响界面
+            pass
         self._build_ui()
         self._load_settings()
         # 系统页初始勾选态快照：只有与快照存在差异时才生成关联计划并写 HKCU，
