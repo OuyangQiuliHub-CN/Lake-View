@@ -67,7 +67,7 @@ THIRD-PARTY-NOTICES.md）：
 八、其他
 
 AGPL-3.0 全文见安装目录内的 LICENSE 或 https://www.gnu.org/licenses/agpl-3.0.txt 。
-如对本协议有任何疑问，请联系发布者 OuyangQiuli（qyangqiulihub@outlook.com）。
+如对本协议有任何疑问，请联系发布者 OuyangQiuli（ouyang_developer2018@outlook.com）。
 """
 
 COMMON_TAIL = """安装说明
