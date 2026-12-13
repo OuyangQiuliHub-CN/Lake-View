@@ -592,6 +592,46 @@ def generate_install_manifest(tag="M"):
     return 0
 
 
+def ensure_toast_icon_png(tag="M"):
+    """把 view_icon.ico 转成 `_internal/view_icon.png`，供 Toast 通知使用。
+
+    为什么必须单独转：Windows Toast 的 `<image src>` **只接受 PNG/JPEG**，
+    给 ICO 会被静默忽略（通知照发，但没图标 —— 而用户明确要求「提醒标志」）。
+    ICO 本身是多尺寸容器，这里取最大帧并保留 alpha，避免 Toast 边缘发黑。
+
+    失败**不阻断构建**：没有图标只是通知少一个图，安装器照常可用。
+    """
+    try:
+        from PIL import Image
+    except Exception:
+        log("警告：缺少 Pillow，跳过 Toast 图标生成（通知将无图标）")
+        return 1
+    src = os.path.join(ROOT, "view_icon.ico")
+    if not os.path.isfile(src):
+        log("警告：view_icon.ico 不存在，跳过 Toast 图标生成")
+        return 1
+    dst_dir = os.path.join(flavor_dist_dir(tag), "_internal")
+    if not os.path.isdir(dst_dir):
+        log("警告：%s 不存在，跳过 Toast 图标生成" % dst_dir)
+        return 1
+    try:
+        im = Image.open(src)
+        frames = []
+        try:
+            while True:
+                frames.append(im.copy())
+                im.seek(im.tell() + 1)
+        except EOFError:
+            pass
+        best = max(frames or [im], key=lambda i: i.size[0])
+        best.save(os.path.join(dst_dir, "view_icon.png"), "PNG")
+        log("Toast 图标已生成：view_icon.png %s" % (best.size,))
+        return 0
+    except Exception as exc:  # noqa: BLE001 - 图标缺失不阻断构建
+        log(f"警告：Toast 图标生成失败 {exc!r}")
+        return 1
+
+
 def build_lang_packs():
     """调用 tools/build_lang_packs.py 生成并分发 `.lag` 语言包。
 
