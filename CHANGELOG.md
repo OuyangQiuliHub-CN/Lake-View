@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.4] - 2026-12-13
+
+修复已知问题，提升用户体验。
+
+- 修复安装时后台更新服务未注册：`sc create` 的 `binPath=` 需把「exe + 参数」包在同一引号内
+
 ## [1.8.3] - 2026-12-13
 
 修复已知问题，提升用户体验。

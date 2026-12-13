@@ -43,7 +43,7 @@ import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import PurePosixPath
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 # ── 规格 §1 的硬性上限（改这里 = 改规格，请同步文档）──────────────
 FORMAT_ID = "lakeview-update"
@@ -99,6 +99,14 @@ class LkpError(Exception):
         self.message = str(message)
         self.no_update = bool(no_update)
         super().__init__("校验第 %d 条失败：%s" % (self.rule, self.message))
+
+
+class LkpCancelled(Exception):
+    """用户取消了安装（进度窗口的「取消」按钮）。
+
+    与 :class:`LkpError` 区分开：取消**不是**包有问题，界面应按中性（灰字）
+    提示"已取消"，而不是红色错误。
+    """
 
 
 @dataclass
@@ -374,8 +382,15 @@ def _sha256_member(zf: zipfile.ZipFile, member: str) -> tuple:
     return digest.hexdigest(), size
 
 
-def validate_lkp(info: LkpInfo) -> None:
+def validate_lkp(info: LkpInfo, verify_payload: bool = True) -> None:
     """按规格 §1 六条逐条校验；任一条不通过抛 :class:`LkpError`。
+
+    Args:
+        info: 包信息。
+        verify_payload: 是否**逐字节**校验载荷（第 5 条）。True 时会把包里
+            每个文件完整读一遍算 sha256（244 MB 的包要 1–4 秒）；
+            界面流程可以先传 **False** 做秒级结构校验，字节校验交给
+            :func:`stage_lkp`（它解包时本来就要逐块算 sha256，重复读一遍纯属浪费）。
 
     校验顺序刻意是「结构 → 版本 → 路径 → 上限 → 字节内容」：
 
@@ -474,6 +489,14 @@ def validate_lkp(info: LkpInfo) -> None:
     if not any(name.startswith(PAYLOAD_DIR + "/") for name in names):
         # 整个 payload/ 都不在：给出根因，而不是让用户看到「缺少 payload/x.y」
         raise LkpError(5, "压缩包内缺少 payload/ 目录（载荷全部缺失）")
+    if not verify_payload:
+        # 只确认成员都在（不读字节）；真正的 sha256 由 stage_lkp 解包时逐块算
+        for item in info.files:
+            rel = check_rel_path(item.get("path"))
+            member = "%s/%s" % (PAYLOAD_DIR, rel)
+            if member not in names:
+                raise LkpError(5, "压缩包内缺少 %s" % member)
+        return
     with zipfile.ZipFile(path) as zf:
         names = set(zf.namelist())
         for item in info.files:
@@ -565,14 +588,46 @@ def _write_update_plan(folder: str, info: LkpInfo) -> bool:
         return False
 
 
-def stage_lkp(info: LkpInfo, dest: str = "") -> str:
+def _report_progress(progress: Optional[Callable[[int, int, str], None]],
+                    done: int, total: int, rel: str) -> None:
+    """安全地调一次进度回调（回调出错绝不影响安装）。"""
+    if progress is None:
+        return
+    try:
+        progress(int(done), int(total), str(rel or ""))
+    except Exception:  # noqa: BLE001 - 界面回调失败不能拖垮解包
+        pass
+
+
+def _raise_if_cancelled(stop_event: Optional[Any]) -> None:
+    """``stop_event`` 已置位 → 抛 :class:`LkpCancelled`（由调用方清理临时目录）。"""
+    if stop_event is None:
+        return
+    try:
+        if stop_event.is_set():
+            raise LkpCancelled("用户取消安装")
+    except LkpCancelled:
+        raise
+    except Exception:  # noqa: BLE001 - 事件对象异常时按"未取消"处理
+        return
+
+
+def stage_lkp(info: LkpInfo, dest: Optional[str] = None,
+              progress: Optional[Callable[[int, int, str], None]] = None,
+              stop_event: Optional[Any] = None) -> str:
     """解包并暂存到 ``pending_update/``（或指定目录），返回该目录。
 
     Args:
         info: 已解析的包信息。
-        dest: 目标目录；空串 = ``~/.lake_view/pending_update``。
+        dest: 目标目录；None/空串 = ``~/.lake_view/pending_update``。
             后台服务用 ``%ProgramData%/LakeView/staging/<版本>``（服务以
             LocalSystem 运行，写不了用户目录），因此这里必须可指定。
+        progress: 进度回调 ``progress(done_bytes, total_bytes, current_rel)``。
+            每写完一个 1 MB 块调一次（244 MB 的包约 244 次，足够平滑且不刷爆
+            事件循环）；回调抛异常会被吞掉，绝不影响安装。
+        stop_event: 带 ``is_set()`` 的对象（``threading.Event``）；一旦置位
+            就中止，清理临时目录并抛 :class:`LkpCancelled`，**不碰**已有
+            ``pending_update``、不写 ``READY``。
 
     流程（严格按规格 §1 第 3–4 步）：
 
@@ -607,6 +662,10 @@ def stage_lkp(info: LkpInfo, dest: str = "") -> str:
         #    ``payload/<rel>`` 的打包形态，两者互不影响。
         payload_root = temp_root
         os.makedirs(payload_root, exist_ok=True)
+        # 总字节数取自 manifest（解包前就能算，进度条不会先跳后缩）
+        total_bytes = int(info.total_size or 0)
+        done_bytes = 0
+        _report_progress(progress, 0, total_bytes, "")
         with zipfile.ZipFile(info.path) as zf:
             for item in info.files:
                 rel = check_rel_path(item.get("path"))
@@ -621,12 +680,15 @@ def stage_lkp(info: LkpInfo, dest: str = "") -> str:
                 written = 0
                 with zf.open(member) as src, open(target, "wb") as out:
                     while True:
+                        _raise_if_cancelled(stop_event)
                         block = src.read(_CHUNK)
                         if not block:
                             break
                         out.write(block)
                         digest.update(block)
                         written += len(block)
+                        done_bytes += len(block)
+                        _report_progress(progress, done_bytes, total_bytes, rel)
                 if written != expected_size:
                     raise LkpError(
                         5, "解包后 %s 的大小与清单不符（清单 %d 字节，实际 %d 字节）"

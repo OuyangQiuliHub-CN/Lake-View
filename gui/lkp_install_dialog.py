@@ -251,6 +251,8 @@ class LkpInstallerDialog(QDialog):
         self.restart_requested = False
         #: 是否真的完成了暂存（设置页据此判断「接受并安装成功」）
         self.staged_ok = False
+        #: 是否正在解包（防重入）
+        self._installing = False
         self._final_message = bool(final_message)
         self.setWindowTitle(DIALOG_TITLE)
         # 标题栏图标（用户明确要求）：与主程序/发现新版本对话框同一套图标链
@@ -519,14 +521,24 @@ class LkpInstallerDialog(QDialog):
     # ── 安装 ─────────────────────────────────────────────────
 
     def install(self) -> bool:
-        """重新校验 → 暂存 → 提示「程序退出后应用」。成功返回 True。"""
+        """重新校验 → 带进度窗口暂存 → 提示「程序退出后应用」。
+
+        **解包不在 GUI 线程**：244 MB 的包要逐文件算 sha256，之前直接在主线程
+        跑会把窗口卡成"未响应"（用户 2026-12-13 反馈）。现在：同步做秒级校验 →
+        弹进度窗口 → 后台线程跑 ``stage_lkp`` → 回调经 ``qt_safe.defer`` 刷新。
+        """
         if self._state != STATE_INSTALLABLE:
             # 「无需更新」/错误状态没有安装动作（按钮此时是「关闭」）
             return False
-        # 1) 重新校验（不信双击时的结论：文件可能已被替换）
+        if getattr(self, "_installing", False):
+            # 防重入：进度窗口是应用级模态，正常点不到这里；留作保险
+            return False
+
+        # 1) 轻量同步校验（不读载荷，秒级；失败直接报错，不弹进度窗）
         try:
             info = lkp_package.read_lkp(self._path)
-            lkp_package.validate_lkp(info)
+            # 只做结构校验（秒级）；逐字节 sha256 交给后面带进度窗口的解包
+            lkp_package.validate_lkp(info, verify_payload=False)
         except lkp_package.LkpError as exc:
             QMessageBox.warning(self, "无法安装", "%s" % exc)
             if exc.no_update:
@@ -540,14 +552,29 @@ class LkpInstallerDialog(QDialog):
             QMessageBox.warning(self, "无法安装", "无法读取更新包：%r" % (exc,))
             return False
 
-        # 2) 解包 + 逐文件 sha256 复核 + 原子落位（任一不过一个字节都不写）
+        # 2) 带进度窗口的后台解包（含逐文件 sha256 复核、原子落位）
+        #    安装期间禁用主对话框：进度窗是应用级模态，双保险防重入
+        self._installing = True
         try:
-            target = lkp_package.stage_lkp(info)
-        except lkp_package.LkpError as exc:
-            QMessageBox.critical(self, "安装失败", "%s" % exc)
-            return False
-        except Exception as exc:  # noqa: BLE001 - 磁盘错误
-            QMessageBox.critical(self, "安装失败", "写入文件失败：%r" % (exc,))
+            self.setEnabled(False)
+            status, target, reason = stage_with_progress(self, info)
+        finally:
+            self._installing = False
+            try:
+                self.setEnabled(True)
+            except Exception:  # noqa: BLE001
+                pass
+        if status != "ok":
+            if status == "cancelled":
+                self._notify_gray("已取消安装（可重试）")
+            else:
+                QMessageBox.critical(self, "安装失败", reason)
+                self._set_state(STATE_ERROR, message=reason)
+                # 保持可重试：状态行报错，但按钮仍可用
+                self._state = STATE_INSTALLABLE
+                self.install_button.setText("安装")
+                self.install_button.setEnabled(
+                    self.agree_check.isChecked())
             return False
 
         self._info = info
@@ -583,6 +610,17 @@ class LkpInstallerDialog(QDialog):
             self._restart_to_apply()
         self.accept()
         return True
+
+    def _notify_gray(self, text: str) -> None:
+        """中性提示（取消）：灰字状态行，安装按钮保持可点（允许重试）。"""
+        try:
+            self.status_label.setText("● %s" % text)
+            self.status_label.setStyleSheet("QLabel{color:%s;}" % COLOR_DETAIL)
+            if self.install_button is not None:
+                self.install_button.setText("安装")
+                self.install_button.setEnabled(self.agree_check.isChecked())
+        except Exception:  # noqa: BLE001
+            pass
 
     # ── 重启 ─────────────────────────────────────────────────
 
@@ -635,6 +673,68 @@ class LkpInstallerDialog(QDialog):
 
 
 # ── 入口（--install-package <path>）────────────────────────────────
+
+
+def stage_with_progress(parent, info, *, filename: str = "",
+                        version: str = "") -> tuple:
+    """带进度窗口的后台暂存（安装器与设置页批量安装共用）。
+
+    流程：弹 :class:`LakeUpdateProgressDialog`（应用级模态）→ 后台线程跑
+    ``lkp_package.stage_lkp(progress=…, stop_event=…)`` → 进度经
+    ``qt_safe.defer`` 回 GUI 线程 → 成功后切"完成态"再关闭。
+
+    Returns:
+        ``("ok", target_path, "")`` / ``("cancelled", "", 原因)`` /
+        ``("error", "", 原因)``。**绝不向调用方抛异常**。
+    """
+    from gui.update_progress_dialog import LakeUpdateProgressDialog
+    from utils.qt_safe import defer
+
+    dialog = LakeUpdateProgressDialog(
+        parent,
+        filename=filename or os.path.basename(str(getattr(info, "path", "") or "")),
+        version=str(getattr(info, "version", "") or ""))
+    result = {"status": "error", "path": "", "reason": ""}
+
+    def _on_progress(done, total, rel):
+        # 后台线程 → GUI 线程（进度对象做 owner，销毁后自动跳过）
+        defer(0, dialog, dialog.update_progress, done, total, rel)
+
+    def _worker():
+        try:
+            target = lkp_package.stage_lkp(
+                info, progress=_on_progress,
+                stop_event=dialog.cancel_event)
+            result.update({"status": "ok", "path": target})
+            defer(0, dialog, dialog.finish_ok)
+        except lkp_package.LkpCancelled as exc:
+            result.update({"status": "cancelled", "reason": str(exc)})
+        except lkp_package.LkpError as exc:
+            result.update({"status": "error", "reason": str(exc)})
+            defer(0, dialog, dialog.set_error, str(exc))
+        except Exception as exc:  # noqa: BLE001 - 磁盘错误等
+            message = "写入文件失败：%r" % (exc,)
+            result.update({"status": "error", "reason": message})
+            defer(0, dialog, dialog.set_error, message)
+        finally:
+            # 成功/失败都关窗；取消时也要关（否则模态窗永远挂着）
+            defer(60, dialog, dialog.accept)
+
+    try:
+        import threading
+        worker = threading.Thread(target=_worker, name="lkp-stage", daemon=True)
+        worker.start()
+        dialog.exec()          # 模态：主线程继续跑事件循环，不再"未响应"
+        worker.join(5.0)       # 兜底：等后台真正收尾（正常情况下已结束）
+    except Exception as exc:  # noqa: BLE001 - 进度窗本身失败也不能丢结果
+        result.update({"status": "error",
+                       "reason": "进度窗口异常：%r" % (exc,)})
+    finally:
+        try:
+            dialog.deleteLater()
+        except Exception:  # noqa: BLE001
+            pass
+    return (result["status"], result["path"], result["reason"])
 
 
 def run_package_installer(path: str) -> bool:

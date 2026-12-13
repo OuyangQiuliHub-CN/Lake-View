@@ -1674,9 +1674,15 @@ class SettingsDialog(QDialog):
 
         def job():
             from utils import update_service
+            from utils.qt_safe import defer
             opener = update_service.config_opener()
             results = []
-            for package in usable:
+            for index, package in enumerate(usable, 1):
+                name = str(package.get("file") or package.get("version") or "?")
+                # 下载是网络 IO，逐包把"第 N/M 个"推回界面（可见进度反馈）
+                defer(0, self.update_check_btn,
+                      self.update_status_label.setText,
+                      "正在下载第 %d/%d 个更新（%s）…" % (index, len(usable), name))
                 path, error = update_service.download_package(
                     package, dest, opener=opener)
                 results.append({"package": package, "path": path, "error": error})
@@ -1758,11 +1764,17 @@ class SettingsDialog(QDialog):
                 return (False, "未同意许可条款", True)
             return (True, "", False)
 
+        # 复用安装器的进度窗口：244 MB 的解包在主线程会冻结整个设置页
         try:
-            lkp_package.stage_lkp(info)
+            from gui.lkp_install_dialog import stage_with_progress
+            status, _target, reason = stage_with_progress(self, info)
         except Exception as exc:  # noqa: BLE001
             return (False, "写入待应用目录失败：%r" % (exc,), False)
-        return (True, "", False)
+        if status == "ok":
+            return (True, "", False)
+        if status == "cancelled":
+            return (False, "已取消安装", True)
+        return (False, reason or "暂存失败", False)
 
     # ── 频道切换（规格 §7.4）────────────────────────────────────
 

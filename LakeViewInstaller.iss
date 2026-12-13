@@ -1,7 +1,7 @@
 ﻿; Lake View 安装程序
 ; 版本: 1.5.0
 #define MyAppName "Lake View"
-#define MyAppVersion "1.8.3"
+#define MyAppVersion "1.8.4"
 #define MyAppMajorCode "26H12"
 #define MyAppBuild "20261212"
 ; 单安装包：仅安装 M 版（正式版，Win11 25H2+）。C 版（Win7 兼容版）已于 2026-10-31 停止支持与更新，不再打包分发。
@@ -386,7 +386,10 @@ Root: HKCU; Subkey: "Software\Classes\ActivatableClasses\Class\{#MyAppAumidSlide
 ; runhidden 会吞输出），服务起不来时主程序仍能手动更新。
 Filename: "{sys}\sc.exe"; Parameters: "stop Lvus"; Flags: runhidden; StatusMsg: "停止旧的更新服务…"
 Filename: "{sys}\sc.exe"; Parameters: "delete Lvus"; Flags: runhidden
-Filename: "{sys}\sc.exe"; Parameters: "create Lvus binPath= ""{app}\{#MyAppExeName}"" --update-service start= auto DisplayName= ""Lake View Update Service"""; Flags: runhidden; StatusMsg: "注册 Lake View Update Service…"
+; ⚠️ binPath= 必须把**整个命令行（含参数）**包在一个引号里：
+;    写成 binPath= ""exe"" --update-service 时，sc 会把 --update-service 当作
+;    sc create 的额外参数而语法失败，服务根本建不出来（用户 2026-12-13 报）。
+Filename: "{sys}\sc.exe"; Parameters: "create Lvus binPath= ""{app}\{#MyAppExeName} --update-service"" start= auto DisplayName= ""Lake View Update Service"""; Flags: runhidden; StatusMsg: "注册 Lake View Update Service…"
 Filename: "{sys}\sc.exe"; Parameters: "description Lvus ""为 Lake View 提供自动更新、后台下载服务，此服务是保持查看器最新、包最新的必要服务。"""; Flags: runhidden
 Filename: "{sys}\sc.exe"; Parameters: "start Lvus"; Flags: runhidden; StatusMsg: "启动 Lake View Update Service…"
 
