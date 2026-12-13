@@ -577,7 +577,16 @@ def generate_install_manifest(tag="M"):
                 count += 1
             except Exception as e:  # noqa: BLE001 - 单文件失败跳过
                 log(f"  跳过 {rel}: {e}")
-    data = {"version": VERSION, "files": files}
+    # build_code：副 tag（年度更新号，如 26H13）——「发现新版本」窗口要显示
+    # update_type：更新类型（feature 功能 / hotfix 修复 / quality 质量 / security 安全），
+    #             由 LAKEVIEW_UPDATE_TYPE 覆盖，默认 feature
+    try:
+        from utils.version import MAJOR_VERSION as _BUILD_CODE
+    except Exception:
+        _BUILD_CODE = ""
+    _UPDATE_TYPE = os.environ.get("LAKEVIEW_UPDATE_TYPE", "feature").strip() or "feature"
+    data = {"version": VERSION, "build_code": _BUILD_CODE,
+            "update_type": _UPDATE_TYPE, "files": files}
     ok = save_manifest(os.path.join(app_dir, INSTALL_MANIFEST_NAME), data)
     if not ok:
         log("警告：写入 install_manifest.json 失败")
@@ -629,6 +638,28 @@ def ensure_toast_icon_png(tag="M"):
         return 0
     except Exception as exc:  # noqa: BLE001 - 图标缺失不阻断构建
         log(f"警告：Toast 图标生成失败 {exc!r}")
+        return 1
+
+
+def copy_changelog_to_dist(tag="M"):
+    """把 CHANGELOG.md 复制进 `_internal`，供设置页显示「当前版本更新日志」。
+
+    打进去的好处：不联网也能看到本版改了什么；用户装了旧包再查更新时，
+    也能对照当前版本说明。失败只警告。
+    """
+    src = os.path.join(ROOT, "CHANGELOG.md")
+    dst_dir = os.path.join(flavor_dist_dir(tag), "_internal")
+    if not os.path.isfile(src) or not os.path.isdir(dst_dir):
+        return 1
+    try:
+        with open(src, "rb") as fh:
+            data = fh.read()
+        with open(os.path.join(dst_dir, "CHANGELOG.md"), "wb") as fh:
+            fh.write(data)
+        log("CHANGELOG.md 已打进 _internal")
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        log("警告：复制 CHANGELOG 失败 %r" % (exc,))
         return 1
 
 
@@ -774,6 +805,7 @@ def main():
         # 顺手一起定稿更省心。
         build_lang_packs()
         ensure_toast_icon_png(tag)
+        copy_changelog_to_dist(tag)
         # 差异化更新的基线清单：必须在**所有文件定稿之后**生成，
         # 否则算出的 sha256 与实际安装内容不一致，更新会误判为「全部要更新」。
         generate_install_manifest(tag)

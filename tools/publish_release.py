@@ -116,6 +116,22 @@ def main() -> int:
         print("✓ Release 已创建:", rel["html_url"])
 
     rel_id = rel["id"]
+    # 若 body 还没写「构建号 / 更新类型」头，补上：客户端「发现新版本」窗口
+    # 直接从这里解析，无需再下载 manifest.json（省一次 0.6 MB 请求）。
+    try:
+        from utils.version import MAJOR_VERSION as _BC
+        _TYPE_LABEL = {"feature": "功能更新", "hotfix": "热更新",
+                       "supplement": "补充更新", "patch": "补充更新",
+                       "quality": "质量更新", "security": "安全更新"}.get(
+                           os.environ.get("LAKEVIEW_UPDATE_TYPE", "feature"), "其他更新")
+        head = "**构建号**：%s ｜ **更新类型**：%s" % (_BC, _TYPE_LABEL)
+        body_now = str(rel.get("body") or "")
+        if "构建号" not in body_now:
+            api(op, token, "PATCH", "%s/%d" % (base, rel_id),
+                {"body": head + "\n\n---\n\n" + body_now})
+            print("  Release body 已补构建号/更新类型头")
+    except Exception as exc:  # noqa: BLE001 - 补头失败不影响发布
+        print("  补 body 头失败:", exc)
     # 资产名 -> id（用于「替换」：同名资产要先删除再上传，否则 GitHub 返回 422）
     existing = {a["name"]: a["id"] for a in (rel.get("assets") or [])}
     replace = os.environ.get("LAKEVIEW_RELEASE_REPLACE", "").lower() in ("1", "true", "yes")

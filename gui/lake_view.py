@@ -1619,12 +1619,20 @@ class LakeViewViewer(QMainWindow):
             pass
 
     def _on_auto_update_result(self, info) -> None:
-        """自动检查结果：有更新只提示，不打断当前操作。"""
+        """自动检查结果：有更新则弹「发现新版本」（版本/构建号/类型/日志/确定取消）。
+
+        用户点「确定」= 现在去更新（打开设置 → 更新页）；「取消」只是这次不更新，
+        状态栏仍留一行提示，下次启动到间隔后才会再检查。
+        """
         try:
-            if info is not None and getattr(info, "available", False):
-                self._set_status("发现新版本 %s — 设置 → 更新"
-                                 % getattr(info, "latest_version", ""))
-        except Exception:  # noqa: BLE001
+            if info is None or not getattr(info, "available", False):
+                return
+            self._set_status("发现新版本 %s — 设置 → 更新"
+                             % getattr(info, "latest_version", ""))
+            from gui.update_available_dialog import show_update_available
+            if show_update_available(info, self):
+                self._open_settings_update()
+        except Exception:  # noqa: BLE001 - 弹窗失败不影响使用
             pass
 
     def _open_settings_update(self):

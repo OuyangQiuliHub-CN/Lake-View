@@ -613,6 +613,10 @@ class SettingsDialog(QDialog):
                 _log("回退界面语言失败: %r" % (exc,))
             self._pending_language = _LANG_FALLBACK
             self._refresh_language_packs(select_code=_LANG_FALLBACK)
+        else:
+            # ⚠️ 卸载的**不是**当前语言时也必须刷新——此前只在上面的分支里刷新，
+            #    导致卸载 en-US 后列表里那行还在（用户 2026-12-13 反馈）。
+            self._refresh_language_packs()
             QMessageBox.information(
                 self, "已切回简体中文",
                 "已卸载当前界面语言，程序已切回简体中文，请重启程序生效。")
@@ -1036,7 +1040,7 @@ class SettingsDialog(QDialog):
         group.layout().addWidget(self.auto_check_check)
         g_layout.addWidget(self.update_channel_combo)
         ch_hint = QLabel(
-            "正式版经过完整验证；测试版包含新功能与修复，可能存在未知问题。",
+            "正式版稳定；测试版含新功能，可能有问题。",
             group)
         ch_hint.setWordWrap(True)
         ch_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
@@ -1087,14 +1091,24 @@ class SettingsDialog(QDialog):
         self.update_check_btn = QPushButton("立即检查更新", group)
         self.update_check_btn.clicked.connect(self._on_check_update_clicked)
         c_layout.addWidget(self.update_check_btn)
+        # 上次检查时间（自动检查会更新它，用户能确认「多久没查了」）
+        self.last_check_label = QLabel(self._last_check_text(), group)
+        self.last_check_label.setStyleSheet(
+            "QLabel{color:#666666;font-size:12px;}")
+        group.layout().addWidget(self.last_check_label)
+
+        # 本版更新日志（读取安装目录 _internal/CHANGELOG.md，不联网）
+        self.this_version_log_btn = QPushButton("查看本版更新日志", group)
+        self.this_version_log_btn.clicked.connect(self._show_this_version_log)
+        group.layout().addWidget(self.this_version_log_btn)
+
         self.update_status_label = QLabel("尚未检查", group)
         self.update_status_label.setWordWrap(True)
         self.update_status_label.setStyleSheet(
             "QLabel{color:#555555;font-size:12px;}")
         c_layout.addWidget(self.update_status_label)
         upd_hint = QLabel(
-            "更新采用**差异化下载**：只下载与本地不一致的文件（按 sha256 比对），"
-            "而不是重下整个安装包。新版本会在程序退出时由独立更新器替换文件。",
+            "差异化更新：只下变化了的文件，程序退出时由独立更新器替换。",
             group)
         upd_hint.setWordWrap(True)
         upd_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
@@ -1308,6 +1322,59 @@ class SettingsDialog(QDialog):
                 % info.name)
         else:
             self.lang_update_status.setText("已取消安装（未写入任何文件）")
+
+    def _last_check_text(self) -> str:
+        """上次检查时间的可读描述。"""
+        try:
+            import time
+            last = self.config.get_last_update_check()
+            if not last:
+                return "上次检查：从未"
+            delta = max(0, int(time.time() - last))
+            if delta < 60:
+                rel = "刚刚"
+            elif delta < 3600:
+                rel = "%d 分钟前" % (delta // 60)
+            elif delta < 86400:
+                rel = "%d 小时前" % (delta // 3600)
+            else:
+                rel = "%d 天前" % (delta // 86400)
+            return "上次检查：%s" % rel
+        except Exception:  # noqa: BLE001
+            return "上次检查：—"
+
+    def _show_this_version_log(self) -> None:
+        """显示当前版本的更新日志（读安装目录 _internal/CHANGELOG.md）。"""
+        import os
+        text = ""
+        try:
+            from utils.version import VERSION
+            root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            for base in (os.path.join(root, "_internal"),
+                         os.path.join(os.path.dirname(os.__file__), "..", "_internal"),
+                         root):
+                path = os.path.join(base, "CHANGELOG.md")
+                if not os.path.isfile(path):
+                    continue
+                with open(path, "r", encoding="utf-8") as fh:
+                    content = fh.read()
+                marker = "## [%s]" % VERSION
+                start = content.find(marker)
+                if start < 0:
+                    continue
+                nxt = content.find("\n## [", start + 5)
+                text = content[start:nxt if nxt > 0 else None].strip()
+                break
+        except Exception as exc:  # noqa: BLE001
+            text = ""
+            _log("读取 CHANGELOG 失败: %r" % (exc,))
+        from gui.update_available_dialog import _strip_meta_header  # noqa: F401
+        if not text:
+            text = "当前版本未附带更新日志（CHANGELOG.md 缺失）。"
+        box = QMessageBox(self)
+        box.setWindowTitle("本版更新日志")
+        box.setText(text if len(text) < 3500 else text[:3500] + "\n…")
+        box.exec()
 
     def _apply_update_settings(self) -> None:
         try:
