@@ -5,6 +5,25 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-13
+
+### 新增
+
+- **界面多语言**：简体中文 / 繁體中文 / English。设置 → 通用 →「界面语言」切换，重启生效
+  - 实现方式：词典 + 控件树遍历（`utils/i18n.py`），无需改动 1200+ 处硬编码文本
+  - 繁中全量 827 条（自动转换 + 术语覆盖）；英文 139 条核心 UI（菜单/按钮/标签/设置项）
+- **安装器多语言**：简体中文 / 繁體中文 / English，按系统界面语言自动选择
+- **差异更新基线**：构建时生成 `install_manifest.json`，随安装包分发，供逐文件 sha256 比对
+
+### 变更
+
+- 版本号升至 **1.8.0**
+
+### 修复
+
+- 安装器 `[Languages]` 原先声明名为 `chinese` 却指向**英文**语言文件，向导骨架一直是英文
+- 联系邮箱统一为 `ouyang_developer2018@outlook.com`（原先 3 处误写为 `qyangqiulihub@`）
+
 ## [1.7.0] - 2026-12-12 — 首个正式发布版
 
 > 本版是 Lake View 的**第一个正式发布版**，采用 **Release / Beta 双通道**滚动发布。

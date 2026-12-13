@@ -1,7 +1,7 @@
 ﻿; Lake View 安装程序
 ; 版本: 1.5.0
 #define MyAppName "Lake View"
-#define MyAppVersion "1.7.0"
+#define MyAppVersion "1.8.0"
 #define MyAppMajorCode "26H7"
 #define MyAppBuild "20261212"
 ; 单安装包：仅安装 M 版（正式版，Win11 25H2+）。C 版（Win7 兼容版）已于 2026-10-31 停止支持与更新，不再打包分发。
@@ -31,6 +31,8 @@
 #define MyAppId "8F9C7E2A-3D5B-4F6A-9E1C-0B7D8F5A6E4C"
 
 [Setup]
+; 安装向导默认跟随系统界面语言（简中/繁中/English）
+LanguageDetectionMethod=uilanguage
 AppId={{8F9C7E2A-3D5B-4F6A-9E1C-0B7D8F5A6E4C}}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
@@ -87,22 +89,22 @@ WizardImageFile=setup\_assets\wizard.png
 WizardSmallImageFile=setup\_assets\wizard_icon.png
 AppCopyright=Copyright 2026 {#MyAppPublisher}
 
-[Messages]
-WelcomeLabel1=欢迎使用 {#MyAppName} 安装向导
-WelcomeLabel2=此程序将在您的计算机上安装 {#MyAppName} {#MyAppVersion}。
-SelectDirBrowseLabel=选择 {#MyAppName} 的安装文件夹
-SetupAppTitle=安装 {#MyAppName}
-SetupWindowTitle={#MyAppName} 安装向导
-ClickNext=点击"下一步"继续，或点击"取消"退出安装向导。
-ReadyLabel1=准备安装
-ReadyLabel2a=准备开始安装 {#MyAppName}
-
 [CustomMessages]
-TaskDescriptionDesktopIcon=创建桌面快捷方式
-TaskDescriptionRunAfterInstall=安装完成后运行 {#MyAppName}
+; 多语言：Inno 按当前 [Languages] 选择对应前缀的消息（{cm:Key} 引用）
+chinesesimplified.TaskDescriptionDesktopIcon=创建桌面快捷方式
+chinesesimplified.TaskDescriptionRunAfterInstall=安装完成后运行 {#MyAppName}
+chinesetraditional.TaskDescriptionDesktopIcon=建立桌面捷徑
+chinesetraditional.TaskDescriptionRunAfterInstall=安裝完成後執行 {#MyAppName}
+english.TaskDescriptionDesktopIcon=Create a desktop shortcut
+english.TaskDescriptionRunAfterInstall=Run {#MyAppName} after installation
 
 [Languages]
-Name: "chinese"; MessagesFile: "compiler:Default.isl"
+; 三种语言：简体中文 / 繁體中文 / English。
+; 之前只有一条 `Name: "chinese"; MessagesFile: "compiler:Default.isl"` ——
+; 名字叫中文却指向**英文**语言文件，等于向导骨架一直是英文。
+Name: "chinesesimplified"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"
+Name: "chinesetraditional"; MessagesFile: "compiler:Languages\ChineseTraditional.isl"
+Name: "english"; MessagesFile: "compiler:English.isl"
 
 [Tasks]
 ; 扁平化任务列表（不写 GroupDescription）：避免 Inno 在 150% 高 DPI 下

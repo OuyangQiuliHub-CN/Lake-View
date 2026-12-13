@@ -327,6 +327,30 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.save_recent_check)
         layout.addWidget(self.image_folder_check)
 
+        # 界面语言：简中 / 繁中 / English。切换后需重启——翻译是就地替换控件
+        # 文本，运行中来回切无法可靠还原原文（详见 utils/i18n.py 模块注释）。
+        lang_row = QHBoxLayout()
+        lang_row.setContentsMargins(0, 6, 0, 0)
+        lang_row.setSpacing(8)
+        lang_row.addWidget(QLabel("界面语言：", page))
+        self.ui_language_combo = QComboBox(page)
+        try:
+            from utils.i18n import LANGUAGES
+            for code, name in LANGUAGES:
+                self.ui_language_combo.addItem(name, code)
+        except Exception:  # noqa: BLE001 - 表缺失时至少给简中
+            self.ui_language_combo.addItem("简体中文", "zh_CN")
+        idx = self.ui_language_combo.findData(self.config.get_ui_language())
+        self.ui_language_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        lang_row.addWidget(self.ui_language_combo, 1)
+        lang_row.addStretch(1)
+        layout.addLayout(lang_row)
+
+        lang_note = QLabel("切换界面语言后需重启程序生效。", page)
+        lang_note.setWordWrap(True)
+        lang_note.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        layout.addWidget(lang_note)
+
         clear_button = QPushButton("删除已记录的历史文件列表", page)
         clear_button.setFixedWidth(220)
         clear_button.clicked.connect(self._clear_recent_files)
@@ -974,6 +998,13 @@ class SettingsDialog(QDialog):
             self._apply_button.setEnabled(True)
 
     def _apply_general_settings(self) -> None:
+        # 界面语言（重启生效）
+        try:
+            code = self.ui_language_combo.currentData() or "zh_CN"
+            self.config.set_ui_language(str(code))
+        except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+            _log("保存界面语言失败: %r" % (exc,))
+
         auto_fit = bool(self.auto_fit_check.isChecked())
         self.config.set_auto_fit_on_resize(auto_fit)
         self.viewer.auto_fit_on_resize = auto_fit

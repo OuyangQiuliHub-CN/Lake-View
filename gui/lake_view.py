@@ -3501,6 +3501,15 @@ class LakeViewViewer(QMainWindow):
         self._mica_surface_shown = True
         if getattr(self, "_suppress_mica_reapply", False):
             return          # 正在做表面重建（hide→show），由调用方显式挂载
+        # 多语言：界面构建完毕、窗口已显示后统一替换静态 UI 文本。
+        # 必须放在 showEvent（不是 __init__）：菜单/工具栏/页签都已创建，
+        # 且此时控件未释放。简体中文是源语言，函数内部会直接返回。
+        try:
+            from utils.i18n import translate_widget_tree
+            translate_widget_tree(self)
+        except Exception:  # noqa: BLE001 - 翻译失败不影响使用
+            pass
+
         if self._apply_mica_after_show():
             self._gpu_mica_active = True
             # ⚠️ 材质刚挂上 → 必须**补应用一次视图透明**。
@@ -5676,6 +5685,15 @@ def run_viewer(filepath="", slideshow_mode=False, start_page=0,
             apply_global_style(app)
         except Exception as exc:  # noqa: BLE001 - 换风格失败不阻塞启动
             print("应用全局样式失败（保留原生风格）: %r" % (exc,))
+
+        # 应用自己的界面语言（简体中文 / 繁體中文 / English）。
+        # 必须在**任何 UI 创建之前**设定：控件树翻译用当前语言查表。
+        try:
+            from utils.config import AppConfig as _Cfg
+            from utils.i18n import set_language as _set_lang
+            _set_lang(_Cfg().get_ui_language())
+        except Exception as exc:  # noqa: BLE001 - 语言设置失败用默认简中
+            print("应用界面语言失败: %r" % (exc,))
 
         # 加载 zh_CN 的 Qt 翻译（原生对话框走中文）
         _install_chinese_qt_translations(app)

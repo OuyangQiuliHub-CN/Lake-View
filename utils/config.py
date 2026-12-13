@@ -379,6 +379,21 @@ class AppConfig:
         self._config["view_blur_transparent"] = bool(enabled)
         self._save_config()
 
+    # ── 界面语言（简体中文 / 繁體中文 / English）──────────────
+    # 翻译采用「词典 + 控件树遍历」（见 utils/i18n.py），切换后需重启生效。
+
+    def get_ui_language(self) -> str:
+        """界面语言代码：``zh_CN``（默认）/ ``zh_TW`` / ``en``。"""
+        value = str(self._config.get("ui_language", "zh_CN") or "zh_CN")
+        return value if value in ("zh_CN", "zh_TW", "en") else "zh_CN"
+
+    def set_ui_language(self, code: str) -> None:
+        value = str(code or "zh_CN")
+        if value not in ("zh_CN", "zh_TW", "en"):
+            value = "zh_CN"
+        self._config["ui_language"] = value
+        self._save_config()
+
     # ── 媒体播放（菜单「查看 → 播放实况照片」）──
 
     def is_play_live_photos(self) -> bool:
