@@ -379,6 +379,27 @@ class AppConfig:
         self._config["view_blur_transparent"] = bool(enabled)
         self._save_config()
 
+    # ── 已「卸载」的语言包（安装目录内的包不能删文件，改为禁用）──────
+    # 语言包随安装包分发在 _internal/langs，删它需要管理员权限；用户点
+    # 「卸载」时把 code 记到这里，scan_packs() 过滤掉即可，效果与删除等价。
+
+    def get_disabled_lang_packs(self) -> list:
+        value = self._config.get("disabled_lang_packs", [])
+        return [str(v) for v in value] if isinstance(value, list) else []
+
+    def set_disabled_lang_packs(self, codes) -> None:
+        self._config["disabled_lang_packs"] = sorted({str(c) for c in (codes or [])})
+        self._save_config()
+
+    def add_disabled_lang_pack(self, code: str) -> None:
+        codes = set(self.get_disabled_lang_packs()); codes.add(str(code))
+        self.set_disabled_lang_packs(codes)
+
+    def remove_disabled_lang_pack(self, code: str) -> None:
+        codes = [c for c in self.get_disabled_lang_packs()
+                 if c.lower() != str(code).lower()]
+        self.set_disabled_lang_packs(codes)
+
     # ── 界面语言（BCP-47：zh-CN / zh-TW / en-US / ja-JP …）──────
     # 翻译采用「词典 + 控件树遍历」（见 utils/i18n.py），切换后需重启生效。
     # 语言包可无限扩展（规格 v2 §0），因此这里**不再白名单**：任意合法

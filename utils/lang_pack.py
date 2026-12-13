@@ -160,7 +160,8 @@ def _scan_legacy_json(folder: str) -> List[dict]:
         if not os.path.isfile(path):
             continue
         name = LEGACY_DISPLAY_NAMES.get(code) or _legacy_json_name(path) or code
-        out.append({"code": code, "name": name, "builtin": builtin,
+        out.append({"code": code, "name": name,
+                    "builtin": code.lower() == BUILTIN_ZH_CN.lower(),
                     "version": "", "path": path, "legacy": True})
     return out
 
@@ -525,7 +526,12 @@ def _scan_dir(folder: str) -> List[dict]:
         out.append({
             "code": code,
             "name": name.strip(),
-            "builtin": builtin,
+            # ⚠️ 内置判定**不能看目录**：安装目录 _internal/langs 里放着全部随
+            #    包分发的语言包（含 en-US / en-GB / zh-TW），按目录判断会把它们
+            #    全标成「内置 · 不可卸载」（2026-12-13 截图实测就是这个 bug）。
+            #    只有 manifest.builtin == true 或 code 是 zh-CN 才算内置。
+            "builtin": bool(manifest.get("builtin") is True)
+                       or code.lower() == BUILTIN_ZH_CN.lower(),
             "version": version.strip() if isinstance(version, str) else "",
             "path": path,
             "legacy": False,
@@ -542,6 +548,12 @@ def _scan_dir(folder: str) -> List[dict]:
 
 def scan_packs() -> List[dict]:
     """按优先级扫描全部已安装包（同一 code 只保留**先命中**的那个）。"""
+    disabled = set()
+    try:
+        from utils.config import AppConfig
+        disabled = {c.lower() for c in AppConfig().get_disabled_lang_packs()}
+    except Exception:  # noqa: BLE001 - 读配置失败就当没有禁用项
+        pass
     seen = set()
     result: List[dict] = []
     for folder in lang_dirs():
@@ -550,6 +562,9 @@ def scan_packs() -> List[dict]:
             if key in seen:
                 continue
             seen.add(key)
+            # 被「卸载」的安装目录包：文件还在，但不再列出、不可选用
+            if key in disabled and key != BUILTIN_ZH_CN.lower():
+                continue
             result.append(item)
     return result
 
@@ -682,12 +697,24 @@ def uninstall_pack(code: str) -> bool:
     """
     if not normalize_code(code):
         return False
+    if normalize_code(code).lower() == BUILTIN_ZH_CN.lower():
+        return False
     folder = user_langs_dir()
     target = find_pack_file(folder, code) or find_legacy_json(folder, code)
-    if not target:
-        return False
-    os.remove(target)
-    return True
+    if target:
+        os.remove(target)
+        return True
+    # 不在用户目录 -> 可能随安装包分发在 _internal/langs（删它要管理员权限），
+    # 用**禁用列表**实现「卸载」：重启后不再出现、也无法选用。
+    for builtin_folder in builtin_langs_dirs():
+        if find_pack_file(builtin_folder, code):
+            try:
+                from utils.config import AppConfig
+                AppConfig().add_disabled_lang_pack(normalize_code(code))
+                return True
+            except Exception:  # noqa: BLE001 - 写盘失败视为卸载失败
+                return False
+    return False
 
 
 def describe(info: LangPackInfo) -> str:

@@ -1594,8 +1594,25 @@ class LakeViewViewer(QMainWindow):
         dlg.exec()
 
     def _open_settings_update(self):
-        """打开设置对话框并直接切到「更新」页签（帮助菜单「检查更新…」）。"""
+        """打开设置对话框并直接切到「更新」页签（帮助菜单「检查更新…」）。
+
+        ⚠️ 必须与 _open_settings 共用去重：两条入口各建一个非模态对话框时，
+           用户会看到两个设置窗口叠在一起（2026-12-13 截图实测：底部出现
+           两套「确定/取消/应用」按钮）。
+        """
         try:
+            existing = getattr(self, "_settings_dialog", None)
+            if existing is not None:
+                try:
+                    if existing.isVisible():
+                        existing.raise_()
+                        existing.activateWindow()
+                        tabs = getattr(existing, "tabs", None)
+                        if tabs is not None:
+                            tabs.setCurrentIndex(2)
+                        return
+                except RuntimeError:
+                    pass
             from gui.settings_dialog import SettingsDialog
             dialog = SettingsDialog(self, self)
             self._settings_dialog = dialog

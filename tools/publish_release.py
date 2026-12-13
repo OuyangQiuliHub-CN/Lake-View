@@ -74,7 +74,9 @@ def api(opener, token: str, method: str, url: str, body=None, ctype="application
     if data is not None:
         req.add_header("Content-Type", ctype)
     try:
-        with opener.open(req, timeout=120) as resp:
+        # 大资产（安装包 166 MB）上传走代理时 120 秒不够——实测会
+        # 「write operation timed out」。GET/DELETE 也跟着放宽无害。
+        with opener.open(req, timeout=600) as resp:
             raw = resp.read()
             return resp.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else raw)
     except urllib.error.HTTPError as exc:
