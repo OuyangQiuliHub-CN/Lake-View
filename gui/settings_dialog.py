@@ -213,6 +213,25 @@ class SettingsDialog(QDialog):
 
     def __init__(self, viewer: QWidget, parent: Optional[QWidget] = None):
         super().__init__(parent)
+        # 强制**不透明逐帧绘制**——治「底部两组确定/取消/应用」的残影。
+        #
+        # 依据（2026-12-13 ui_trace.log 实测）：用户复现时 SettingsDialog 只
+        # 创建 1 次、_show_settings 只进入 1 次、锁拦截 0 次、顶层窗口 1 个。
+        # 控件层与逻辑层都没有第二个按钮框，所以那是**合成层旧帧没清**：
+        # 主窗口挂着 Acrylic/Mica，QDialog 作为 owned window 进入同一合成链，
+        # 走系统背景/半透明时按钮区会留下上一帧。
+        # WA_OpaquePaintEvent 让 Qt 每帧把客户区填满，不再依赖系统清帧。
+        try:
+            from gui._qt_compat import Qt as _Qt
+            _wa = (getattr(_Qt.WidgetAttribute, "WA_OpaquePaintEvent", None)
+                   if hasattr(_Qt, "WidgetAttribute")
+                   else getattr(_Qt, "WA_OpaquePaintEvent", None))
+            if _wa is not None:
+                self.setAttribute(_wa, True)
+            self.setAutoFillBackground(True)
+        except Exception:  # noqa: BLE001 - 属性失败不阻断界面
+            pass
+
         self.viewer = viewer
         self.config = getattr(viewer, "config", None) or AppConfig()
         self._assoc_checks: Dict[str, QCheckBox] = {}
