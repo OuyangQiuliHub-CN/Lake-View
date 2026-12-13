@@ -35,6 +35,7 @@ import html
 import os
 import sys
 import tempfile
+import threading
 
 from gui._qt_compat import (
     QApplication,
@@ -680,61 +681,100 @@ def stage_with_progress(parent, info, *, filename: str = "",
     """带进度窗口的后台暂存（安装器与设置页批量安装共用）。
 
     流程：弹 :class:`LakeUpdateProgressDialog`（应用级模态）→ 后台线程跑
-    ``lkp_package.stage_lkp(progress=…, stop_event=…)`` → 进度经
-    ``qt_safe.defer`` 回 GUI 线程 → 成功后切"完成态"再关闭。
+    ``lkp_package.stage_lkp(progress=…, stop_event=…)`` → 主线程用 ``QTimer``
+    **轮询**共享状态刷新进度 → 成功后切"完成态"再关闭。
+
+    ⚠️ 为什么用轮询而不是 ``qt_safe.defer``：``defer`` 内部是
+    ``QTimer.singleShot``，而工作线程**没有事件循环**，从线程里登记定时器
+    不会触发（回调静默丢失 → 窗口永远不关，2026-12-13 实测踩到）。
+    工作线程只写一个加锁的 dict（不碰任何 Qt 对象），由 GUI 线程的定时器消费。
 
     Returns:
         ``("ok", target_path, "")`` / ``("cancelled", "", 原因)`` /
         ``("error", "", 原因)``。**绝不向调用方抛异常**。
     """
+    from gui._qt_compat import QTimer
     from gui.update_progress_dialog import LakeUpdateProgressDialog
-    from utils.qt_safe import defer
 
     dialog = LakeUpdateProgressDialog(
         parent,
         filename=filename or os.path.basename(str(getattr(info, "path", "") or "")),
         version=str(getattr(info, "version", "") or ""))
-    result = {"status": "error", "path": "", "reason": ""}
+    total = int(getattr(info, "total_size", 0) or 0)
+    state = {"done": 0, "total": total, "rel": "", "status": "running",
+             "path": "", "reason": ""}
+    lock = threading.Lock()
 
-    def _on_progress(done, total, rel):
-        # 后台线程 → GUI 线程（进度对象做 owner，销毁后自动跳过）
-        defer(0, dialog, dialog.update_progress, done, total, rel)
+    def _on_progress(done, total_bytes, rel):
+        # 后台线程：只写普通数据（Qt 对象一律不碰）
+        with lock:
+            state["done"] = int(done)
+            state["total"] = int(total_bytes)
+            state["rel"] = str(rel or "")
 
     def _worker():
         try:
             target = lkp_package.stage_lkp(
-                info, progress=_on_progress,
-                stop_event=dialog.cancel_event)
-            result.update({"status": "ok", "path": target})
-            defer(0, dialog, dialog.finish_ok)
+                info, progress=_on_progress, stop_event=dialog.cancel_event)
+            with lock:
+                state.update({"status": "ok", "path": target})
         except lkp_package.LkpCancelled as exc:
-            result.update({"status": "cancelled", "reason": str(exc)})
+            with lock:
+                state.update({"status": "cancelled", "reason": str(exc)})
         except lkp_package.LkpError as exc:
-            result.update({"status": "error", "reason": str(exc)})
-            defer(0, dialog, dialog.set_error, str(exc))
+            with lock:
+                state.update({"status": "error", "reason": str(exc)})
         except Exception as exc:  # noqa: BLE001 - 磁盘错误等
-            message = "写入文件失败：%r" % (exc,)
-            result.update({"status": "error", "reason": message})
-            defer(0, dialog, dialog.set_error, message)
-        finally:
-            # 成功/失败都关窗；取消时也要关（否则模态窗永远挂着）
-            defer(60, dialog, dialog.accept)
+            with lock:
+                state.update({"status": "error",
+                              "reason": "写入文件失败：%r" % (exc,)})
 
+    poll = QTimer(dialog)
+    poll.setInterval(60)
+
+    def _tick():
+        """GUI 线程：按共享状态刷新界面，并在终态时关闭模态窗口。"""
+        with lock:
+            snapshot = dict(state)
+        if snapshot["status"] == "running":
+            dialog.update_progress(snapshot["done"], snapshot["total"],
+                                   snapshot["rel"])
+            return
+        poll.stop()
+        if snapshot["status"] == "ok":
+            dialog.update_progress(snapshot["total"], snapshot["total"],
+                                   snapshot["rel"])
+            dialog.finish_ok()
+            # 让"完成态"可见一小会儿再关（用户能看到确实装完了）
+            QTimer.singleShot(400, dialog.accept)
+        elif snapshot["status"] == "cancelled":
+            dialog.accept()
+        else:
+            dialog.set_error(str(snapshot["reason"] or "安装失败"))
+            QTimer.singleShot(1200, dialog.accept)
+
+    poll.timeout.connect(_tick)
+    poll.start()
+    worker = threading.Thread(target=_worker, name="lkp-stage", daemon=True)
     try:
-        import threading
-        worker = threading.Thread(target=_worker, name="lkp-stage", daemon=True)
         worker.start()
-        dialog.exec()          # 模态：主线程继续跑事件循环，不再"未响应"
-        worker.join(5.0)       # 兜底：等后台真正收尾（正常情况下已结束）
+        dialog.exec()            # 模态：主线程继续跑事件循环，不再"未响应"
+        worker.join(5.0)         # 兜底：等后台真正收尾（正常情况下已结束）
     except Exception as exc:  # noqa: BLE001 - 进度窗本身失败也不能丢结果
-        result.update({"status": "error",
-                       "reason": "进度窗口异常：%r" % (exc,)})
+        with lock:
+            state.update({"status": "error",
+                          "reason": "进度窗口异常：%r" % (exc,)})
     finally:
+        try:
+            poll.stop()
+        except Exception:  # noqa: BLE001
+            pass
         try:
             dialog.deleteLater()
         except Exception:  # noqa: BLE001
             pass
-    return (result["status"], result["path"], result["reason"])
+    with lock:
+        return (state["status"], state["path"], state["reason"])
 
 
 def run_package_installer(path: str) -> bool:

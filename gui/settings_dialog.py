@@ -1672,17 +1672,23 @@ class SettingsDialog(QDialog):
             self.install_selected_btn.setEnabled(False)
         self.update_status_label.setText("正在下载 %d 个更新…" % len(usable))
 
+        # 下载进度：工作线程只写这个 dict，GUI 线程用定时器轮询刷新。
+        # ⚠️ 不能用 qt_safe.defer —— 它内部是 QTimer.singleShot，而
+        #    QThread.run() 里没有事件循环，定时器根本不会触发（进度会静默消失）。
+        progress_text = {"value": "正在下载更新…"}
+        ticker = QTimer(self)
+        ticker.setInterval(120)
+        ticker.timeout.connect(
+            lambda: self.update_status_label.setText(progress_text["value"]))
+
         def job():
             from utils import update_service
-            from utils.qt_safe import defer
             opener = update_service.config_opener()
             results = []
             for index, package in enumerate(usable, 1):
                 name = str(package.get("file") or package.get("version") or "?")
-                # 下载是网络 IO，逐包把"第 N/M 个"推回界面（可见进度反馈）
-                defer(0, self.update_check_btn,
-                      self.update_status_label.setText,
-                      "正在下载第 %d/%d 个更新（%s）…" % (index, len(usable), name))
+                progress_text["value"] = ("正在下载第 %d/%d 个更新（%s）…"
+                                          % (index, len(usable), name))
                 path, error = update_service.download_package(
                     package, dest, opener=opener)
                 results.append({"package": package, "path": path, "error": error})
@@ -1690,6 +1696,11 @@ class SettingsDialog(QDialog):
 
         self._install_thread = _LangPackJobThread(job, self)
         self._install_thread.done.connect(self._on_packages_downloaded)
+        try:
+            self._install_thread.finished.connect(ticker.stop)
+        except Exception:  # noqa: BLE001
+            pass
+        ticker.start()
         self._install_thread.start()
 
     def _on_packages_downloaded(self, result) -> None:
