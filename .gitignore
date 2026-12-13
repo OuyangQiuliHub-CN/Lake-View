@@ -24,6 +24,8 @@ venv/
 
 # ── 一次性探针与构建日志（不入库；正式回归套件是 qa_*.py，保留）──
 _qa*.py
+qa_*.py
+tests/
 _qa*.png
 _qa*.jpg
 *.log

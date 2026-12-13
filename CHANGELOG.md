@@ -7,8 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.7.0] - 2026-12-12 — 首个正式发布版
 
-> 本版是 Lake View 的**第一个正式发布版**。项目由 AI 辅助开发、持续长期打磨，
-> 采用 **Release / Beta 双通道**滚动发布。
+> 本版是 Lake View 的**第一个正式发布版**，采用 **Release / Beta 双通道**滚动发布。
 
 ### Added
 - **Release / Beta 双通道发布**：安装包区分正式版与 Beta 测试版（文件名带 `-Beta` 后缀），
