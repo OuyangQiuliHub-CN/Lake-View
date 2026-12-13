@@ -103,9 +103,10 @@ COLOR_DETAIL = "#666666"
 
 READY_TEXT = ("更新包已准备就绪。\n\n"
               "程序本体文件正在使用中，无法在运行时替换；"
-              "新版本将在程序退出后自动应用（需要重启一次）。")
+              "退出本程序后会自动应用并重新打开。"
+              "也可以现在就点「立即重启应用」立刻完成。")
 RESTART_BUTTON = "立即重启应用"
-LATER_BUTTON = "稍后"
+LATER_BUTTON = "稍后（退出时自动应用）"
 
 #: 头部图标尺寸（标题栏 2 倍，够清晰又不抢戏）
 HEADER_ICON_SIZE = 40
@@ -626,22 +627,14 @@ class LkpInstallerDialog(QDialog):
     # ── 重启 ─────────────────────────────────────────────────
 
     def _restart_to_apply(self) -> None:
-        """释放单实例锁 → 拉起独立更新器（等本进程退出后替换文件并启动新版）。
+        """拉起独立更新器（等本进程退出后替换文件并启动新版）。
 
-        为什么不直接用「重启程序」：单纯重启**不会**应用待更新载荷。
-        规格 §1 第 5 步要求由独立更新器替换文件，因此这里优先
-        ``utils.updater.spawn_self_updater``（它自带
-        ``--apply-update-wait-pid``，会等本进程退出、替换、再拉起新版本）。
-
-        更新器拉不起来时退回 ``utils.relaunch.spawn_restart``：至少完成重启，
-        载荷仍留在 ``pending_update/``，由主程序退出时的兜底逻辑应用。
+        **失败必须说出来**：2026-12-13 现场事故就是 ``spawn_self_updater``
+        返回 False（Program Files 下副本写不进去 / 源码模式），却被静默回退成
+        「重启程序」——用户看到程序重启了，但更新一个字节都没应用，也没有
+        任何提示。现在：拉不起来就弹明确的对话框，并保留 pending 供下次退出时
+        由主程序兜底应用（见 ``viewer._apply_pending_on_exit``）。
         """
-        release_lock = None
-        try:
-            from utils.single_instance import release_active_lock as release_lock
-        except Exception:  # noqa: BLE001
-            release_lock = None
-
         pending = lkp_package.pending_dir()
         spawned = False
         try:
@@ -649,27 +642,25 @@ class LkpInstallerDialog(QDialog):
             spawned = updater.spawn_self_updater(
                 sys.executable, pending,
                 extra_args=[updater.APPLY_UPDATE_WAIT_FLAG, str(os.getpid())])
-        except Exception as exc:  # noqa: BLE001 - 更新器不可用时退回重启
-            print("[lkp] 拉起独立更新器失败: %r" % (exc,))
+        except Exception as exc:  # noqa: BLE001 - 更新器不可用时明确报错
+            print("[lkp] 拉起独立更新器异常: %r" % (exc,))
             spawned = False
 
         if not spawned:
-            try:
-                from utils.relaunch import spawn_restart
-                if release_lock is not None:
-                    spawn_restart(release_lock=release_lock)
-                else:
-                    spawn_restart()
-            except Exception as exc:  # noqa: BLE001
-                print("[lkp] 重启程序失败: %r" % (exc,))
-                return
+            QMessageBox.warning(
+                self, "无法立即应用更新",
+                "无法启动更新程序，请手动退出本程序后重新打开以完成更新。\n\n"
+                "更新包已安全暂存在本机：\n%s\n"
+                "退出程序时会自动完成应用。" % pending)
+            self._notify_gray("更新已暂存；退出程序后自动应用（无需再装一次）")
+            return
 
-        # 更新器在等本进程退出：立即释放锁并让调用方结束进程
-        if release_lock is not None:
-            try:
-                release_lock()
-            except Exception:  # noqa: BLE001
-                pass
+        # 更新器在等本进程退出：立即释放单实例锁并让调用方结束进程
+        try:
+            from utils.single_instance import release_active_lock
+            release_active_lock()
+        except Exception:  # noqa: BLE001
+            pass
         self.restart_requested = True
 
 

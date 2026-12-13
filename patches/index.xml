@@ -1,5 +1,5 @@
 <?xml version='1.0' encoding='utf-8'?>
 <lkp-index version="1">
-  <package file="KB2612135.lkp" version="1.8.2" build="26H12" type="quality" level="critical" rollout="100" released="2026-12-13T22:44:02+08:00" sha256="06c8f067b66b1c23218144ced7330e3ed8eb6f3367eb5f761ecd5da8d5bc6b18" size="256225810" min_app="" url="" />
+  <package file="KB2612135.lkp" version="1.8.2" build="26H12" type="quality" level="critical" rollout="100" released="2026-12-13T22:50:26+08:00" sha256="1ac11898ff8f0a2c119f14c93e5b64c9956820c5ba2355ead2427b5e18775398" size="256228815" min_app="" url="" />
   <package file="KB2612135.lkp" version="1.8.3" build="26H12" type="quality" level="critical" rollout="100" released="2026-12-13T22:12:21+08:00" sha256="352b2d0a922126bffd8bf0383f773f7b5a3265c3f07053f2f77d829e09ce5478" size="256213384" min_app="" url="" />
 </lkp-index>

@@ -4,6 +4,8 @@
 
 import sys
 import os
+import threading
+import time
 
 # 获取当前脚本/exe的目录
 if getattr(sys, 'frozen', False):
@@ -379,38 +381,100 @@ def _strip_relaunch_wait(argv=None):
     return parse_relaunch_wait(items)
 
 
-def _after_apply_update(staging_dir, app_dir, result) -> None:
-    """更新器应用完成后：写 ``applied.json``，并按需把服务重新拉起来。
+def _relaunch_app(app_dir) -> bool:
+    """替换完成后拉起新版本（原 app 目录里的 exe，不是更新器副本）。"""
+    try:
+        import subprocess
+        candidate = os.path.join(str(app_dir or ""), "view.exe")
+        target = candidate if os.path.isfile(candidate) else sys.executable
+        kwargs = {"close_fds": True, "stdin": subprocess.DEVNULL,
+                  "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 8)
+                                      | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+        subprocess.Popen([str(target)], **kwargs)
+        return True
+    except Exception as exc:  # noqa: BLE001 - 拉不起来不影响"已更新"的事实
+        print("[update] 拉起新版本失败: %r" % (exc,))
+        return False
 
-    **两条链路共用**：主程序退出时拉起的更新器、服务自动安装拉起的更新器副本，
-    都会走到 ``--apply-update`` 这条路由，所以摘要记录在这里写一份就够。
+
+def _after_apply_update(staging_dir, app_dir, result) -> None:
+    """更新器应用完成后：写 ``applied.json`` → 重启服务或拉起新版本。
+
+    **两条链路共用**（主程序退出时拉起的更新器、服务自动安装拉起的副本都走
+    ``--apply-update`` 这条路由），所以摘要记录在这里写一份就够。
     """
     failed = (result or {}).get("failed") or []
+    service_flag = False
     try:
         from utils import update_service
+        service_flag = update_service.APPLY_RESTART_SERVICE_FLAG in sys.argv
     except Exception as exc:  # noqa: BLE001 - 更新已完成，记录失败不算致命
         print("[update] 导入 update_service 失败: %r" % (exc,))
-        return
-    if not failed:
+        update_service = None
+
+    if not failed and update_service is not None:
         try:
-            update_service.record_applied(staging_dir, app_dir, result)
-        except Exception as exc:  # noqa: BLE001
+            data = update_service.record_applied(staging_dir, app_dir, result)
+            print("[update] applied.json 已写（版本 %s，%d 个文件）"
+                  % (data.get("version") or "?", len((result or {}).get("updated") or [])))
+        except Exception as exc:  # noqa: BLE001 - 写失败不中止（文件已经替换好）
             print("[update] 写 applied.json 失败: %r" % (exc,))
-    # 服务自动安装流程：更新器替换完文件后把 Lvus 拉回来（否则服务一直是停的）
-    try:
-        if update_service.APPLY_RESTART_SERVICE_FLAG in sys.argv:
-            if not update_service.start_service():
+
+    if service_flag:
+        # 服务自动安装：把 Lvus 拉回来（否则服务一直停着）
+        try:
+            if update_service is not None and not update_service.start_service():
                 print("[update] 重启更新服务失败（下次开机自启会恢复）")
-    except Exception as exc:  # noqa: BLE001
-        print("[update] 重启更新服务异常: %r" % (exc,))
+        except Exception as exc:  # noqa: BLE001
+            print("[update] 重启更新服务异常: %r" % (exc,))
+    elif not failed:
+        _relaunch_app(app_dir)
+
+
+def _apply_pending_on_exit() -> bool:
+    """主窗口关闭后：若 ``pending_update`` 还在，退出前把更新器拉起来。
+
+    为什么必须有这一步：更新只在「安装器里点立即重启」或「服务自动安装」时
+    才会被应用。用户点「稍后」、或正常关窗口，之前**什么都不会发生**——
+    2026-12-13 现场就是如此（pending 从 22:34 一直躺到排查时还没应用，
+    install_manifest 仍是旧版本）。
+
+    Returns:
+        bool: 是否成功拉起更新器（失败只记日志，绝不阻塞退出）。
+    """
+    try:
+        from utils import lkp_package, updater
+    except Exception:  # noqa: BLE001
+        return False
+    try:
+        ready = lkp_package.read_ready()
+        pending = lkp_package.pending_dir()
+        if not ready or not os.path.isdir(pending):
+            return False
+        plan = os.path.join(pending, updater.PLAN_FILE_NAME)
+        if not os.path.isfile(plan):
+            # 没有计划文件 → 更新器只能"整目录覆盖"，风险大，宁可不动
+            print("[update] pending 缺少更新计划，跳过退出时应用")
+            return False
+        spawned = updater.spawn_self_updater(
+            sys.executable, pending,
+            extra_args=[updater.APPLY_UPDATE_WAIT_FLAG, str(os.getpid())])
+        print("[update] 退出前拉起更新器：%s" % ("成功" if spawned else "失败"))
+        return bool(spawned)
+    except Exception as exc:  # noqa: BLE001 - 退出路径绝不能抛
+        print("[update] 退出时应用更新异常: %r" % (exc,))
+        return False
 
 
 def _schedule_update_summary(delay_s: float = 4.0) -> bool:
-    """把「更新已完成」摘要窗口排到主窗口起来之后（不阻塞启动）。
+    """把「更新已完成」摘要排到**主窗口可见之后**（不抢焦点、不阻塞启动）。
 
-    为什么要延迟 + 线程：``run_viewer`` 内部**自己创建** QApplication，本函数
-    被调用时还没有 Qt 事件循环，不能直接弹模态框。这里用定时器等启动画面
-    过去，再把回调经 ``qt_safe.defer`` 送回 GUI 线程（跨线程碰控件会崩）。
+    为什么延迟 + 线程：``run_viewer`` 内部**自己创建** QApplication，本函数
+    被调用时还没有 Qt 事件循环，不能直接弹模态框。这里等主窗口真正显示出来
+    （``QApplication.topLevelWidgets`` 里有可见窗口），再延迟 ``delay_s`` 秒，
+    最后经 ``qt_safe.defer`` 送回 GUI 线程（跨线程碰控件会崩）。
 
     Returns:
         bool: 是否登记了延迟任务（没有 ``applied.json`` 时返回 False）。
@@ -420,7 +484,10 @@ def _schedule_update_summary(delay_s: float = 4.0) -> bool:
         data = update_service.read_applied()
         if not data or data.get("shown"):
             return False
-    except Exception:  # noqa: BLE001 - 读不到就没有摘要可弹
+        _boot_log("[update] 摘要窗口已调度（版本 %s，%s 秒后弹）"
+                  % (data.get("version") or "?", delay_s))
+    except Exception as exc:  # noqa: BLE001 - 读不到就没有摘要可弹
+        _boot_log("[update] 读取 applied.json 失败：%r" % (exc,))
         return False
 
     def _fire() -> None:
@@ -428,23 +495,51 @@ def _schedule_update_summary(delay_s: float = 4.0) -> bool:
             from gui._qt_compat import QApplication
             app = QApplication.instance()
             if app is None:
-                # 事件循环还没起来：再等一轮（最多重试几次后放弃）
                 return
             from gui.update_summary_dialog import show_applied_summary
             from utils.qt_safe import defer
-            defer(0, app, show_applied_summary)
+            if defer(0, app, show_applied_summary):
+                _boot_log("[update] 摘要窗口已弹出")
+            else:
+                _boot_log("[update] 摘要窗口调度失败（defer 返回 False）")
         except Exception as exc:  # noqa: BLE001 - 摘要窗口失败不能影响启动
-            print("[update] 显示更新摘要失败: %r" % (exc,))
+            _boot_log("[update] 显示更新摘要失败：%r" % (exc,))
+
+    def _wait_for_window() -> None:
+        """轮询主窗口是否已经可见（最多 30 秒），可见后再等 ``delay_s``。"""
+        deadline = time.time() + 30.0
+        while time.time() < deadline:
+            try:
+                from gui._qt_compat import QApplication
+                app = QApplication.instance()
+                if app is not None:
+                    visible = [w for w in app.topLevelWidgets()
+                               if w.isVisible() and w.isWindow()]
+                    if visible:
+                        time.sleep(max(0.0, float(delay_s)))
+                        _fire()
+                        return
+            except Exception:  # noqa: BLE001
+                pass
+            time.sleep(0.3)
+        _boot_log("[update] 30 秒内未见主窗口，放弃弹摘要")
 
     try:
-        import threading
-        timer = threading.Timer(float(delay_s), _fire)
-        timer.daemon = True
-        timer.start()
+        threading.Thread(target=_wait_for_window, name="lv-summary",
+                         daemon=True).start()
         return True
     except Exception as exc:  # noqa: BLE001
-        print("[update] 调度更新摘要失败: %r" % (exc,))
+        _boot_log("[update] 调度更新摘要失败：%r" % (exc,))
         return False
+
+
+def _boot_log(message: str) -> None:
+    """写启动日志（windowed 下 stdout 为 None，不能 print）。绝不抛异常。"""
+    try:
+        from utils.boot_log import write_log
+        write_log(str(message))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def main():
@@ -472,11 +567,14 @@ def main():
         if _is_update:
             _flag, _dir, _wait_pid = _updater.parse_apply_update_args(sys.argv[1:])
             _app_dir = _updater.default_app_dir()
+            # relaunch=False：先写 applied.json 再拉起新版本，否则新实例可能
+            # 抢在记录落盘前启动 → 看不到「更新已完成」摘要
             result = _updater.run_apply_update(
                 _dir,
                 app_dir=_app_dir,
                 exe_path=sys.executable,
-                wait_pid=_wait_pid)
+                wait_pid=_wait_pid,
+                relaunch=False)
             _after_apply_update(_dir, _app_dir, result)
             return 0 if result.get("failed") in (None, []) else 1
     except SystemExit:
@@ -542,9 +640,16 @@ def main():
     # 「更新已完成」摘要（服务/更新器装完后写的 applied.json）
     _schedule_update_summary()
 
-    # 运行查看器
+    # 运行查看器（事件循环结束后立刻检查 pending_update：用户若选了「稍后」
+    # 或只是正常关窗口，也必须在退出前把更新器拉起来，否则更新永远不生效）
     from gui.lake_view import run_viewer
-    run_viewer(filepath)
+    try:
+        run_viewer(filepath)
+    finally:
+        try:
+            _apply_pending_on_exit()
+        except Exception as exc:  # noqa: BLE001 - 退出路径绝不能抛
+            _boot_log("[update] 退出时应用更新异常：%r" % (exc,))
 
 if __name__ == "__main__":
     main()

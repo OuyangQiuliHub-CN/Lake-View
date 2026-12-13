@@ -1290,16 +1290,12 @@ def make_updater_copy(exe_path: str,
     try:
         shutil.copy2(source, target)
         return target
-    except Exception:
-        # 同目录不可写（Program Files 等）→ 退回临时目录
-        try:
-            import tempfile
-            folder = tempfile.mkdtemp(prefix="LakeViewUpdater_")
-            target = os.path.join(folder, "LakeViewUpdater.exe")
-            shutil.copy2(source, target)
-            return target
-        except Exception:
-            return None
+    except Exception as exc:  # noqa: BLE001
+        # ⚠️ **不要在别处另起副本**：PyInstaller 的 bootloader 按 exe 所在目录
+        #    找 ``_internal``，放到 %TEMP% 的副本一启动就崩——而 Popen 仍返回
+        #    成功，调用方会以为更新器已在跑（2026-12-13 现场：更新永远不生效）。
+        print("创建更新器副本失败（同目录不可写？）: %r" % (exc,))
+        return None
 
 
 def cleanup_stale_updater_copies(app_dir: str,
@@ -1359,13 +1355,28 @@ def spawn_self_updater(exe_path: str,
         True 表示进程已拉起；False 表示失败（不抛异常）。
     """
     target_exe = str(exe_path)
+    frozen = bool(getattr(sys, "frozen", False))
+    if not frozen:
+        # 源码模式下 exe_path 是 python.exe：`python.exe --apply-update ...`
+        # 只会读空 stdin 后退出，什么都不做。必须明确报失败，不能骗调用方。
+        print("源码模式无法自更新（需要打包后的 view.exe），已跳过更新器：%s"
+              % (target_exe,))
+        return False
     try:
         if copy_self:
             copied = make_updater_copy(target_exe)
-            if copied:
-                target_exe = copied
-    except Exception:
-        pass
+            if not copied:
+                print("更新器副本创建失败，无法应用更新：%s" % (target_exe,))
+                return False
+            if os.path.dirname(os.path.abspath(copied)) != os.path.dirname(
+                    os.path.abspath(target_exe)):
+                # 冻结态的副本必须与 _internal 同目录，否则必然启动失败
+                print("更新器副本不在安装目录内，拒绝使用：%s" % (copied,))
+                return False
+            target_exe = copied
+    except Exception as exc:  # noqa: BLE001
+        print("准备更新器副本异常: %r" % (exc,))
+        return False
 
     command = [target_exe, APPLY_UPDATE_FLAG, str(staging_dir)]
     for item in (extra_args or ()):
