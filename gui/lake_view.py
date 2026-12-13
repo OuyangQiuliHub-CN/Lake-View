@@ -574,6 +574,28 @@ class _PageImageSaveWorker(QThread):
                     pass
 
 
+def _system_langpack_code() -> str:
+    """Windows 系统 UI 语言 → 语言包代码（BCP-47）。
+
+    为什么不用 QLocale：程序启动时把进程默认区域**强制成 zh_CN**（历史决定，
+    源码里 QLocale.setDefault(...Chinese, China)），所以 QLocale 读不到用户真实
+    系统语言。这里直接问 Windows，GetUserDefaultUILanguage 返回的是用户界面
+    语言 LANGID（2052 简中 / 1028 繁中 / 1033 en-US / 2057 en-GB）。
+    """
+    try:
+        import ctypes
+        langid = int(ctypes.windll.kernel32.GetUserDefaultUILanguage()) & 0xFFFF
+    except Exception:  # noqa: BLE001
+        return ""
+    return {
+        0x0804: "zh-CN",
+        0x0404: "zh-TW",
+        0x0C04: "zh-HK",
+        0x0409: "en-US",
+        0x0809: "en-GB",
+    }.get(langid, "")
+
+
 class LakeViewViewer(QMainWindow):
     """Lake View主窗口"""
 
@@ -1587,6 +1609,62 @@ class LakeViewViewer(QMainWindow):
         dlg = PrintPage(self.pdf_renderer, self.current_page, self, self.config)
         dlg.exec()
 
+    def _auto_install_system_langpack(self) -> None:
+        """首次启动按**系统主语言**下载并安装语言包（安装包不再自带）。
+
+        为什么这样做（用户 2026-12-13 要求）：
+          * 安装包里只留内置简中兜底，包体积不再随语言数量膨胀；
+          * 用户系统是繁中/英文时，启动后自动装上对应语言包，无需手动找；
+          * 只尝试**一次**（``langpack_autoload_done`` 落盘），失败也不再每次
+            启动重下——用户可在设置里手动「从 GitHub 获取」。
+
+        后台线程下载（KB 级），完成后只在状态栏提示，不打断用户。
+        """
+        try:
+            from utils.config import AppConfig
+            cfg = AppConfig()
+            if cfg.is_langpack_autoload_done():
+                return
+            cfg.set_langpack_autoload_done(True)
+            code = _system_langpack_code()
+            if not code or code.lower() == "zh-cn":
+                return
+            import threading
+            proxy = ""
+            try:
+                proxy = cfg.build_update_proxy_url()
+            except Exception:  # noqa: BLE001
+                proxy = ""
+
+            def _work() -> None:
+                try:
+                    from utils import lang_pack, langpack_sync
+                    installed = {c.lower() for c, _n, _b in lang_pack.installed_languages()}
+                    if code.lower() in installed:
+                        return
+                    index = langpack_sync.fetch_index(proxy=proxy)
+                    entry = next((p for p in index
+                                  if str(p.get("code", "")).lower() == code.lower()), None)
+                    if not entry:
+                        return
+                    tmp = langpack_sync.download_pack_to_temp(entry, proxy=proxy)
+                    if not tmp:
+                        return
+                    info, _path = lang_pack.install_pack(tmp)
+                    name = str(getattr(info, "name", "") or code)
+
+                    def _announce() -> None:
+                        self._set_status("已按系统语言安装「%s」— 设置 → 通用 可切换" % name)
+
+                    from utils.qt_safe import defer
+                    defer(_announce)
+                except Exception:  # noqa: BLE001 - 自动装载失败静默，不打扰启动
+                    pass
+
+            threading.Thread(target=_work, daemon=True).start()
+        except Exception:  # noqa: BLE001
+            pass
+
     def _auto_check_update(self) -> None:
         """启动后自动检查更新：遵守间隔、后台线程、失败静默（设置 → 更新 可关）。
 
@@ -1629,68 +1707,68 @@ class LakeViewViewer(QMainWindow):
                 return
             self._set_status("发现新版本 %s — 设置 → 更新"
                              % getattr(info, "latest_version", ""))
+            # 更新日志随更新下载缓存：把 Release notes 落到
+            # ~/.lake_view/update_cache/<版本>.md；更新到该版本后设置页
+            # 「查看本版更新日志」优先读它（不联网也能看到新版本说明）。
+            try:
+                from utils.update_cache import save_notes
+                save_notes(str(getattr(info, "latest_version", "") or ""),
+                           str(getattr(info, "notes", "") or ""))
+            except Exception:  # noqa: BLE001 - 缓存失败不影响提示
+                pass
             from gui.update_available_dialog import show_update_available
             if show_update_available(info, self):
                 self._open_settings_update()
         except Exception:  # noqa: BLE001 - 弹窗失败不影响使用
             pass
 
-    def _open_settings_update(self):
-        """打开设置对话框并直接切到「更新」页签（帮助菜单「检查更新…」）。
+    def _show_settings(self, tab_index=None) -> None:
+        """打开设置对话框（**唯一入口**）。
 
-        ⚠️ 必须与 _open_settings 共用去重：两条入口各建一个非模态对话框时，
-           用户会看到两个设置窗口叠在一起（2026-12-13 截图实测：底部出现
-           两套「确定/取消/应用」按钮）。
+        Args:
+            tab_index: 需要切到的页签（通用 0 / 系统 1 / 更新 2 / 关于 3）。
+
+        ⚠️ 为什么需要 ``_settings_open`` 这把显式锁：
+            ``exec()`` 是模态但会**开嵌套事件循环**——自动检查在回调里弹完
+            「发现新版本」后立刻调本方法时，用户若同时点「设置…」，第二个
+            ``exec()`` 仍会进入，于是出现两个设置窗口叠在一起（截图里底部
+            两组「确定/取消/应用」，2026-12-13 反复出现）。仅检查
+            ``_settings_dialog`` 挡不住这种重入，必须在**进入前**置位。
         """
-        try:
-            existing = getattr(self, "_settings_dialog", None)
-            if existing is not None:
+        if getattr(self, "_settings_open", False):
+            dialog = getattr(self, "_settings_dialog", None)
+            if dialog is not None:
                 try:
-                    if existing.isVisible():
-                        existing.raise_()
-                        existing.activateWindow()
-                        tabs = getattr(existing, "tabs", None)
-                        if tabs is not None:
-                            tabs.setCurrentIndex(2)
-                        return
+                    dialog.raise_()
+                    dialog.activateWindow()
+                    if tab_index is not None:
+                        dialog.tabs.setCurrentIndex(tab_index)
                 except RuntimeError:
                     pass
+            return
+        self._settings_open = True
+        try:
             from gui.settings_dialog import SettingsDialog
             dialog = SettingsDialog(self, self)
             self._settings_dialog = dialog
             try:
-                # 页签顺序：通用(0) / 系统(1) / 更新(2) / 关于(3)
-                dialog.tabs.setCurrentIndex(2)
+                if tab_index is not None:
+                    dialog.tabs.setCurrentIndex(tab_index)
                 dialog.exec()
             finally:
                 self._settings_dialog = None
         except Exception as e:  # noqa: BLE001 - 入口失败只提示
-            self._set_status("打开更新设置失败：%s" % e)
+            self._set_status("打开设置失败：%s" % e)
+        finally:
+            self._settings_open = False
+
+    def _open_settings_update(self):
+        """打开设置并切到「更新」页（自动检查结果 / 发现新版本窗口的「确定」）。"""
+        self._show_settings(2)
 
     def _open_settings(self):
-        """打开设置对话框（文件菜单「设置...」）。
-
-        对话框内「应用 / 确定」才写配置；取消或直接关闭不落盘。
-        """
-        try:
-            existing = getattr(self, "_settings_dialog", None)
-            if existing is not None:
-                try:
-                    if existing.isVisible():
-                        existing.raise_()
-                        existing.activateWindow()
-                        return
-                except RuntimeError:
-                    pass
-            from gui.settings_dialog import SettingsDialog
-            dialog = SettingsDialog(self, self)
-            self._settings_dialog = dialog
-            try:
-                dialog.exec()
-            finally:
-                self._settings_dialog = None
-        except Exception as e:
-            self._set_status("打开设置失败：%s" % e)
+        """打开设置（文件菜单「设置…」）。对话框内「应用 / 确定」才写配置。"""
+        self._show_settings()
 
     def open_file_dialog(self):
         """打开文件对话框（默认定位到桌面）"""
@@ -3596,6 +3674,11 @@ class LakeViewViewer(QMainWindow):
         if getattr(self, "_suppress_mica_reapply", False):
             return          # 正在做表面重建（hide→show），由调用方显式挂载
         # 自动检查更新：首次显示后 8 秒起一次后台检查（静默、失败不影响使用）
+        # 语言包自动装载：安装包只带内置简中，首次启动按系统主语言下载
+        if not getattr(self, "_langpack_scheduled", False):
+            self._langpack_scheduled = True
+            QTimer.singleShot(15000, self._auto_install_system_langpack)
+
         if not getattr(self, "_auto_update_scheduled", False):
             self._auto_update_scheduled = True
             try:

@@ -306,6 +306,26 @@ class AppConfig:
     # （双通道检查、逐文件 sha256 差异计划、独立更新器进程），
     # 这里只补配置读写与代理 URL 拼装，供设置页「更新」页签使用。
 
+    # ── 更新代理类型（http / socks5 / socks4）──────────────────────
+    def get_update_proxy_type(self) -> str:
+        """代理协议：``http``（默认）/ ``socks5`` / ``socks4``。"""
+        value = str(self._config.get("update_proxy_type", "http") or "http").lower()
+        return value if value in ("http", "socks5", "socks4") else "http"
+
+    def set_update_proxy_type(self, kind: str) -> None:
+        value = str(kind or "http").lower()
+        self._config["update_proxy_type"] = (
+            value if value in ("http", "socks5", "socks4") else "http")
+        self._save_config()
+
+    # ── 语言包自动装载（安装包不再带语言包，首启动按系统语言下载）──
+    def is_langpack_autoload_done(self) -> bool:
+        return bool(self._config.get("langpack_autoload_done", False))
+
+    def set_langpack_autoload_done(self, done: bool = True) -> None:
+        self._config["langpack_autoload_done"] = bool(done)
+        self._save_config()
+
     # ── GitHub 加速节点（检查更新与下载共用）──────────────────────
     def get_github_mirrors(self):
         """镜像列表：``None`` = 用内置默认；``[]`` = 只用直连。"""

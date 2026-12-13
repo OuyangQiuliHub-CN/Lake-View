@@ -808,7 +808,20 @@ def download_files(plan: Any,
             pass
 
     try:
-        opener_obj, _handler = _resolve_opener(opener, proxy)
+        # SOCKS4/5：PySocks 的 handler（HTTP/HTTPS 走原 _resolve_opener）
+        try:
+            from utils.config import AppConfig as _Cfg
+            _cfg = _Cfg()
+            _kind = _cfg.get_update_proxy_type()
+            if opener is None and _kind in ("socks4", "socks5") and _cfg.get_update_proxy().strip():
+                from utils.proxy import build_opener as _build_proxy_opener
+                opener_obj, _handler = _build_proxy_opener(
+                    _cfg.get_update_proxy(), _kind,
+                    _cfg.get_update_proxy_user(), _cfg.get_update_proxy_password()), None
+            else:
+                opener_obj, _handler = _resolve_opener(opener, proxy)
+        except Exception:
+            opener_obj, _handler = _resolve_opener(opener, proxy)
     except ProxyNotSupportedError as exc:
         print("下载失败: %s" % (exc,))
         return []

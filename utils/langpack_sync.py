@@ -78,6 +78,21 @@ def _build_opener(proxy: str):
     return urllib.request.build_opener(*handlers)
 
 
+def _build_opener_for(proxy: str):
+    """构建 opener：按配置支持 HTTP / SOCKS4 / SOCKS5 代理。"""
+    try:
+        from utils.config import AppConfig
+        cfg = AppConfig()
+        kind = cfg.get_update_proxy_type()
+        if kind in ("socks4", "socks5") and cfg.get_update_proxy().strip():
+            from utils.proxy import build_opener as _bo
+            return _bo(cfg.get_update_proxy(), kind,
+                       cfg.get_update_proxy_user(), cfg.get_update_proxy_password())
+    except Exception:  # noqa: BLE001 - 读配置失败沿用原逻辑
+        pass
+    return _build_opener(proxy)
+
+
 def _read_url(url: str, proxy: str = "", opener=None,
               timeout: float = DEFAULT_TIMEOUT) -> Optional[bytes]:
     """读一个 URL 的全部字节；失败写 :func:`last_error` 并返回 None。
@@ -88,7 +103,7 @@ def _read_url(url: str, proxy: str = "", opener=None,
       * 否则视为可调用对象，``opener(url)`` 直接返回 ``bytes``。
     """
     try:
-        client = opener if opener is not None else _build_opener(proxy)
+        client = opener if opener is not None else _build_opener_for(proxy)
         if hasattr(client, "open"):
             # 直连失败自动尝试内置加速节点（语言包 KB 级，重试成本极低）
             from utils.net_mirror import candidates as _candidates

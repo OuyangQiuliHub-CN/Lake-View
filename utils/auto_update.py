@@ -703,7 +703,20 @@ def check_for_update(current_version: str,
     # 3) 构造 / 复用 opener
     if opener is None:
         try:
-            opener = build_opener(proxies)
+            # SOCKS4/5 走 PySocks 的 urllib handler；HTTP/HTTPS 仍用原逻辑
+            try:
+                from utils.config import AppConfig as _Cfg
+                _cfg = _Cfg()
+                _kind = _cfg.get_update_proxy_type()
+                if _kind in ("socks4", "socks5") and _cfg.get_update_proxy().strip():
+                    from utils.proxy import build_opener as _build_proxy_opener
+                    opener = _build_proxy_opener(
+                        _cfg.get_update_proxy(), _kind,
+                        _cfg.get_update_proxy_user(), _cfg.get_update_proxy_password())
+                else:
+                    opener = build_opener(proxies)
+            except Exception:
+                opener = build_opener(proxies)
         except Exception as exc:  # noqa: BLE001
             return _error_info("无法初始化网络请求：%r" % (exc,), current_version, chan)
     else:

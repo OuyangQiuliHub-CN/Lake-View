@@ -163,6 +163,8 @@ a = Analysis(
                  + ['utils.toast',
                     'winrt.windows.ui.notifications',
                     'winrt.windows.data.xml.dom']
+                 # SOCKS4/5 代理（PySocks 的 urllib handler 是运行期动态导入）
+                 + ['socks', 'sockshandler', 'utils.proxy']
                  # 开始页「最近打开」缩略图缓存（开始页懒导入，静态分析可能漏）
                  + ['utils.thumb_cache']
                  # GPU 能力探测（ctypes，禁 import Qt，仅在设置页/主窗口懒导入）

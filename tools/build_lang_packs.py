@@ -203,15 +203,12 @@ def main() -> int:
 
     # 分发到 dist（若 dist 尚未构建则跳过，由 build.py 在打包后再次调用）
     if os.path.isdir(DIST_DIR):
-        langs_dir = os.path.join(DIST_DIR, "langs")
+        # ⚠️ **安装包只带内置简体中文**（用户 2026-12-13 要求）：其余语言包
+        #    改为「按用户系统主语言在线下载」（首启动自动，见 lake_view）。
+        #    之前把 4 个 .lag 都塞进 dist/view-M/langs/，等于每个安装包都背
+        #    全部语言、且用户删掉也会随升级回来。
         builtin_dir = os.path.join(DIST_DIR, "_internal", "langs")
-        os.makedirs(langs_dir, exist_ok=True)
         os.makedirs(builtin_dir, exist_ok=True)
-        for code, path, _ in built:
-            with open(path, "rb") as src:
-                data = src.read()
-            with open(os.path.join(langs_dir, "%s.lag" % code), "wb") as dst:
-                dst.write(data)
         # 内置简体中文单独放一份到 _internal（不可卸载的兜底）
         zh = os.path.join(OUT_DIR, "zh-CN.lag")
         if os.path.isfile(zh):
@@ -219,7 +216,7 @@ def main() -> int:
                 data = src.read()
             with open(os.path.join(builtin_dir, "zh-CN.lag"), "wb") as dst:
                 dst.write(data)
-        print("  已分发到 dist/view-M/langs/ 与 _internal/langs/")
+        print("  已写入 _internal/langs/zh-CN.lag（其余语言包改为按系统语言在线下载）")
     else:
         print("  dist/view-M 尚未构建，仅生成到 build_trash/langpack/")
     # ① GitHub 在线获取用的索引（langs/index.json，随仓库与 Release 分发）

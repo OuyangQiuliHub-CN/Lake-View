@@ -195,6 +195,15 @@ class _LangPackJobThread(QThread):
         self.done.emit(result)
 
 
+def _show_log_box(parent, text: str) -> None:
+    """统一的「本版更新日志」展示（长文本用可滚动只读框，短的用消息框）。"""
+    body = text if len(text) < 3500 else text[:3500] + "\n…"
+    box = QMessageBox(parent)
+    box.setWindowTitle("本版更新日志")
+    box.setText(body)
+    box.exec()
+
+
 class SettingsDialog(QDialog):
     """Lake View 设置对话框（三个页签 + 确定 / 取消 / 应用）。"""
 
@@ -617,6 +626,28 @@ class SettingsDialog(QDialog):
             # ⚠️ 卸载的**不是**当前语言时也必须刷新——此前只在上面的分支里刷新，
             #    导致卸载 en-US 后列表里那行还在（用户 2026-12-13 反馈）。
             self._refresh_language_packs()
+
+        # 卸载完成后**自动重启**重载语言包（用户 2026-12-13 要求，不再让用户
+        # 自己关掉再打开）。重启走项目既有通道：先释放单实例锁再 spawn，
+        # 且带 --relaunch-wait 等旧进程退出；关掉本设置窗后立即退出当前进程。
+        try:
+            answer = QMessageBox.question(
+                self, "语言包已卸载",
+                "「%s」（%s）已卸载。\n重启程序后生效，现在重启吗？"
+                % (name, code),
+                _MB.Yes | _MB.No, _MB.Yes)
+            if answer == _MB.Yes:
+                from utils.relaunch import spawn_restart
+                try:
+                    from utils.single_instance import release_active_lock
+                except Exception:  # noqa: BLE001
+                    release_active_lock = None
+                self.reject()
+                if spawn_restart(release_lock=release_active_lock):
+                    import sys as _sys
+                    _sys.exit(0)
+        except Exception as exc:  # noqa: BLE001 - 重启失败不影响卸载结果
+            _log("卸载后重启失败: %r" % (exc,))
             QMessageBox.information(
                 self, "已切回简体中文",
                 "已卸载当前界面语言，程序已切回简体中文，请重启程序生效。")
@@ -1048,30 +1079,63 @@ class SettingsDialog(QDialog):
         container_layout.addWidget(title)
         container_layout.addWidget(group)
 
-        # ③ 代理服务器
+        # ③ 代理服务器（**勾选后才显示**输入框：用户 2026-12-13 要求）
         title, group = self._make_section("代理服务器", container)
         p_layout = QVBoxLayout(group)
         p_layout.setContentsMargins(0, 0, 0, 0)
         p_layout.setSpacing(6)
-        self.update_proxy_edit = QLineEdit(group)
-        self.update_proxy_edit.setPlaceholderText(
-            "http://127.0.0.1:7890（留空则跟随系统代理）")
+
+        self.proxy_enable_check = QCheckBox(
+            "使用代理服务器（HTTP / SOCKS4 / SOCKS5）", group)
+        self.proxy_enable_check.setChecked(
+            bool(str(self.config.get_update_proxy() or "").strip()))
+        p_layout.addWidget(self.proxy_enable_check)
+
+        # 输入区整体显隐：未勾选时**不占位、不显示**，避免一堆空白框
+        self.proxy_box = QWidget(group)
+        box_layout = QVBoxLayout(self.proxy_box)
+        box_layout.setContentsMargins(0, 0, 0, 0)
+        box_layout.setSpacing(6)
+
+        type_row = QHBoxLayout()
+        type_row.setSpacing(6)
+        type_row.addWidget(QLabel("类型：", self.proxy_box))
+        self.proxy_type_combo = QComboBox(self.proxy_box)
+        self.proxy_type_combo.addItem("HTTP / HTTPS", "http")
+        self.proxy_type_combo.addItem("SOCKS5", "socks5")
+        self.proxy_type_combo.addItem("SOCKS4", "socks4")
+        idx = self.proxy_type_combo.findData(self.config.get_update_proxy_type())
+        self.proxy_type_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        type_row.addWidget(self.proxy_type_combo, 1)
+        box_layout.addLayout(type_row)
+
+        self.update_proxy_edit = QLineEdit(self.proxy_box)
+        self.update_proxy_edit.setPlaceholderText("127.0.0.1:7890")
         self.update_proxy_edit.setText(self.config.get_update_proxy())
-        p_layout.addWidget(self.update_proxy_edit)
+        box_layout.addWidget(self.update_proxy_edit)
 
         auth_row = QHBoxLayout()
         auth_row.setSpacing(6)
-        self.update_proxy_user_edit = QLineEdit(group)
+        self.update_proxy_user_edit = QLineEdit(self.proxy_box)
         self.update_proxy_user_edit.setPlaceholderText("用户名（可选）")
         self.update_proxy_user_edit.setText(self.config.get_update_proxy_user())
-        self.update_proxy_pass_edit = QLineEdit(group)
+        self.update_proxy_pass_edit = QLineEdit(self.proxy_box)
         self.update_proxy_pass_edit.setPlaceholderText("密码（可选）")
         self.update_proxy_pass_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.update_proxy_pass_edit.setText(
             self.config.get_update_proxy_password())
         auth_row.addWidget(self.update_proxy_user_edit, 1)
         auth_row.addWidget(self.update_proxy_pass_edit, 1)
-        p_layout.addLayout(auth_row)
+        box_layout.addLayout(auth_row)
+        p_layout.addWidget(self.proxy_box)
+
+        self.proxy_box.setVisible(self.proxy_enable_check.isChecked())
+        self.proxy_enable_check.toggled.connect(self.proxy_box.setVisible)
+        self.proxy_enable_check.toggled.connect(self._on_setting_changed)
+        try:
+            self.proxy_type_combo.currentIndexChanged.connect(self._on_setting_changed)
+        except Exception:  # noqa: BLE001
+            pass
 
         proxy_hint = QLabel(
             "仅支持 HTTP / HTTPS 代理（不支持 SOCKS）。"
@@ -1347,6 +1411,16 @@ class SettingsDialog(QDialog):
         """显示当前版本的更新日志（读安装目录 _internal/CHANGELOG.md）。"""
         import os
         text = ""
+        # ① 优先读「随更新下载缓存」的日志（发现新版本时落盘，离线可见）
+        try:
+            from utils.update_cache import load_notes
+            from utils.version import VERSION as _V
+            text = load_notes(_V)
+        except Exception:  # noqa: BLE001 - 缓存模块缺失时走内置 CHANGELOG
+            text = ""
+        if text:
+            _show_log_box(self, text)
+            return
         try:
             from utils.version import VERSION
             root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1371,16 +1445,18 @@ class SettingsDialog(QDialog):
         from gui.update_available_dialog import _strip_meta_header  # noqa: F401
         if not text:
             text = "当前版本未附带更新日志（CHANGELOG.md 缺失）。"
-        box = QMessageBox(self)
-        box.setWindowTitle("本版更新日志")
-        box.setText(text if len(text) < 3500 else text[:3500] + "\n…")
-        box.exec()
+        _show_log_box(self, text)
 
     def _apply_update_settings(self) -> None:
         try:
             self.config.set_update_channel(
                 self.update_channel_combo.currentData() or "release")
-            self.config.set_update_proxy(self.update_proxy_edit.text())
+            # 未勾选 = 清空代理（直连）；勾选才落盘地址与类型
+            enabled = bool(self.proxy_enable_check.isChecked())
+            self.config.set_update_proxy(
+                self.update_proxy_edit.text() if enabled else "")
+            self.config.set_update_proxy_type(
+                self.proxy_type_combo.currentData() or "http")
             self.config.set_update_proxy_user(
                 self.update_proxy_user_edit.text())
             self.config.set_update_proxy_password(
