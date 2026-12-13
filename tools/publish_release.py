@@ -148,9 +148,14 @@ def main() -> int:
         head = "**构建号**：%s ｜ **更新类型**：%s" % (_BC, _TYPE_LABEL)
         body_now = str(rel.get("body") or "")
         if "构建号" not in body_now:
-            api(op, token, "PATCH", "%s/%d" % (base, rel_id),
-                {"body": head + "\n\n---\n\n" + body_now})
-            print("  Release body 已补构建号/更新类型头")
+            st_patch, res_patch = api(op, token, "PATCH", "%s/%d" % (base, rel_id),
+                                      {"body": head + "\n\n---\n\n" + body_now})
+            # ⚠️ 必须校验状态码：2026-12-13 首版无条件打印「已补」，实际 PATCH
+            #    失败（body 里并没有写入），导致「发现新版本」窗口读不到构建号。
+            if st_patch in (200, 201):
+                print("  Release body 已补构建号/更新类型头")
+            else:
+                print("  ✗ 补 body 头失败 HTTP %s: %s" % (st_patch, res_patch))
     except Exception as exc:  # noqa: BLE001 - 补头失败不影响发布
         print("  补 body 头失败:", exc)
     # 资产名 -> id（用于「替换」：同名资产要先删除再上传，否则 GitHub 返回 422）
