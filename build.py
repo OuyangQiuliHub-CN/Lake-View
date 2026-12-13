@@ -592,6 +592,29 @@ def generate_install_manifest(tag="M"):
     return 0
 
 
+def build_lang_packs():
+    """调用 tools/build_lang_packs.py 生成并分发 `.lag` 语言包。
+
+    失败**不阻断构建**：语言包缺失时程序会退回内置 .py 表（简中恒可用），
+    但要在日志里明确警告，避免发出去的包「只有一个语言」却没人发现。
+    """
+    script = os.path.join(ROOT, "tools", "build_lang_packs.py")
+    if not os.path.isfile(script):
+        log("警告：找不到 tools/build_lang_packs.py，跳过语言包生成")
+        return 1
+    log("生成语言包（.lag）…")
+    try:
+        rc = subprocess.run([sys.executable, script], cwd=ROOT,
+                            capture_output=True, text=True, timeout=120).returncode
+    except Exception as exc:  # noqa: BLE001
+        log(f"警告：语言包生成异常 {exc!r}")
+        return 1
+    if rc != 0:
+        log(f"警告：语言包生成失败 (rc={rc})，将只有内置简体中文")
+        return rc
+    return 0
+
+
 def build_installer(channel=None):
     """编译安装包（仅 M 风味，不再区分 M/C，故无 /DMyAppType）。"""
     iscc = find_iscc()

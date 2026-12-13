@@ -216,6 +216,16 @@ Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; Value
 ; PDF（默认勾选）
 ; ↑ 已停用：安装器不再注册默认打开方式，统一交由「Windows 设置 > 默认应用」
 ;Root: HKCR; Subkey: ".pdf"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.PDF"; Tasks: assoc_pdf; Flags: uninsdeletevalue; Check: ShouldInstallM
+; ── .lag 语言包关联（双击 → 扩展包安装器）────────────────────────────
+; 语言包是可分发扩展（ZIP 容器，见 docs/语言包格式.md）。`.lag` 没有其它常见
+; 占用者，可以直接把默认值指向本程序；双击即走 --install-lang 路由，
+; 由主进程弹「Lake View 扩展包安装器」（含 EULA 确认）。
+Root: HKCR; Subkey: ".lag"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName}.LangPack"; Flags: uninsdeletevalue; Check: ShouldInstallM
+Root: HKCR; Subkey: "{#MyAppName}.LangPack"; ValueType: string; ValueName: ""; ValueData: "{#MyAppName} 语言包"; Flags: uninsdeletekey; Check: ShouldInstallM
+Root: HKCR; Subkey: "{#MyAppName}.LangPack\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\view_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
+Root: HKCR; Subkey: "{#MyAppName}.LangPack\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\{#MyAppExeName}"" --install-lang ""%1"""; Flags: uninsdeletekey; Check: ShouldInstallM
+Root: HKLM; Subkey: "SOFTWARE\{#MyAppName}\Capabilities\FileAssociations"; ValueType: string; ValueName: ".lag"; ValueData: "{#MyAppName}.LangPack"; Flags: uninsdeletevalue; Check: ShouldInstallM
+
 Root: HKCR; Subkey: "{#MyAppName}.PDF"; ValueType: string; ValueName: ""; ValueData: "PDF 文件"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.PDF\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\_internal\pdf_icon.ico"; Flags: uninsdeletekey; Check: ShouldInstallM
 Root: HKCR; Subkey: "{#MyAppName}.PDF\shell"; ValueType: string; ValueName: ""; ValueData: "open"; Flags: uninsdeletekey; Check: ShouldInstallM
