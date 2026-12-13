@@ -97,6 +97,9 @@ BETA_WARN_TEXT = ("测试版包含尚未充分验证的新功能与修复，可�
 BETA_WARN_CONTINUE = "继续切换"
 BETA_WARN_CANCEL = "取消"
 BETA_OK_TITLE = "已切换到测试版频道"
+METERED_LABEL = "使用按流量计费的网络安装更新"
+METERED_HINT = ("勾选后，即使当前连接是按流量计费的网络（如手机热点）"
+                "也会下载更新。")
 BETA_OK_TEXT = "测试更新仅对 beta 频道可见"
 
 #: 状态列配色（可安装绿 / 待应用蓝 / 其余灰 / 需新版橙）
@@ -1308,6 +1311,19 @@ class SettingsDialog(QDialog):
         top_row.addStretch(1)
         c_layout.addLayout(top_row)
 
+        # 按流量计费的网络（规格 §7.8）：默认不下载，用户勾选才允许
+        self.metered_check = QCheckBox(METERED_LABEL, group)
+        try:
+            self.metered_check.setChecked(self.config.get_update_on_metered())
+        except Exception:  # noqa: BLE001 - 老配置无此键时默认不勾
+            self.metered_check.setChecked(False)
+        self.metered_check.toggled.connect(self._on_setting_changed)
+        c_layout.addWidget(self.metered_check)
+        metered_hint = QLabel(METERED_HINT, group)
+        metered_hint.setWordWrap(True)
+        metered_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        c_layout.addWidget(metered_hint)
+
         # 上次检查时间（自动检查会更新它，用户能确认「多久没查了」）
         self.last_check_label = QLabel(self._last_check_text(), group)
         self.last_check_label.setStyleSheet(
@@ -2001,6 +2017,12 @@ class SettingsDialog(QDialog):
             try:
                 self.config.set_early_access(
                     bool(self.early_access_check.isChecked()))
+            except Exception:  # noqa: BLE001 - 老配置无此控件时忽略
+                pass
+            # 计费网络（规格 §7.8）：默认 False，勾了才在手机热点下也下载
+            try:
+                self.config.set_update_on_metered(
+                    bool(self.metered_check.isChecked()))
             except Exception:  # noqa: BLE001 - 老配置无此控件时忽略
                 pass
         except Exception as exc:  # noqa: BLE001 - 写盘失败只记录

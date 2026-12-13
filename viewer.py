@@ -379,6 +379,74 @@ def _strip_relaunch_wait(argv=None):
     return parse_relaunch_wait(items)
 
 
+def _after_apply_update(staging_dir, app_dir, result) -> None:
+    """更新器应用完成后：写 ``applied.json``，并按需把服务重新拉起来。
+
+    **两条链路共用**：主程序退出时拉起的更新器、服务自动安装拉起的更新器副本，
+    都会走到 ``--apply-update`` 这条路由，所以摘要记录在这里写一份就够。
+    """
+    failed = (result or {}).get("failed") or []
+    try:
+        from utils import update_service
+    except Exception as exc:  # noqa: BLE001 - 更新已完成，记录失败不算致命
+        print("[update] 导入 update_service 失败: %r" % (exc,))
+        return
+    if not failed:
+        try:
+            update_service.record_applied(staging_dir, app_dir, result)
+        except Exception as exc:  # noqa: BLE001
+            print("[update] 写 applied.json 失败: %r" % (exc,))
+    # 服务自动安装流程：更新器替换完文件后把 Lvus 拉回来（否则服务一直是停的）
+    try:
+        if update_service.APPLY_RESTART_SERVICE_FLAG in sys.argv:
+            if not update_service.start_service():
+                print("[update] 重启更新服务失败（下次开机自启会恢复）")
+    except Exception as exc:  # noqa: BLE001
+        print("[update] 重启更新服务异常: %r" % (exc,))
+
+
+def _schedule_update_summary(delay_s: float = 4.0) -> bool:
+    """把「更新已完成」摘要窗口排到主窗口起来之后（不阻塞启动）。
+
+    为什么要延迟 + 线程：``run_viewer`` 内部**自己创建** QApplication，本函数
+    被调用时还没有 Qt 事件循环，不能直接弹模态框。这里用定时器等启动画面
+    过去，再把回调经 ``qt_safe.defer`` 送回 GUI 线程（跨线程碰控件会崩）。
+
+    Returns:
+        bool: 是否登记了延迟任务（没有 ``applied.json`` 时返回 False）。
+    """
+    try:
+        from utils import update_service
+        data = update_service.read_applied()
+        if not data or data.get("shown"):
+            return False
+    except Exception:  # noqa: BLE001 - 读不到就没有摘要可弹
+        return False
+
+    def _fire() -> None:
+        try:
+            from gui._qt_compat import QApplication
+            app = QApplication.instance()
+            if app is None:
+                # 事件循环还没起来：再等一轮（最多重试几次后放弃）
+                return
+            from gui.update_summary_dialog import show_applied_summary
+            from utils.qt_safe import defer
+            defer(0, app, show_applied_summary)
+        except Exception as exc:  # noqa: BLE001 - 摘要窗口失败不能影响启动
+            print("[update] 显示更新摘要失败: %r" % (exc,))
+
+    try:
+        import threading
+        timer = threading.Timer(float(delay_s), _fire)
+        timer.daemon = True
+        timer.start()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        print("[update] 调度更新摘要失败: %r" % (exc,))
+        return False
+
+
 def main():
     # ── 后台更新服务模式（--update-service）────────────────────────────
     # 必须**最先**判定：服务态没有桌面，绝不能初始化 Qt / 建单实例互斥量 /
@@ -403,11 +471,13 @@ def main():
         _is_update, _staging_dir = _updater.is_apply_update_mode(sys.argv[1:])
         if _is_update:
             _flag, _dir, _wait_pid = _updater.parse_apply_update_args(sys.argv[1:])
+            _app_dir = _updater.default_app_dir()
             result = _updater.run_apply_update(
                 _dir,
-                app_dir=_updater.default_app_dir(),
+                app_dir=_app_dir,
                 exe_path=sys.executable,
                 wait_pid=_wait_pid)
+            _after_apply_update(_dir, _app_dir, result)
             return 0 if result.get("failed") in (None, []) else 1
     except SystemExit:
         raise
@@ -468,6 +538,9 @@ def main():
 
     # 单实例检查须在创建 QApplication 之前完成
     _ensure_single_instance(filepath)
+
+    # 「更新已完成」摘要（服务/更新器装完后写的 applied.json）
+    _schedule_update_summary()
 
     # 运行查看器
     from gui.lake_view import run_viewer

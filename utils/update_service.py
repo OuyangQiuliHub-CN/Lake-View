@@ -69,6 +69,10 @@ SERVICE_DESCRIPTION = ("为 Lake View 提供自动更新、后台下载服务，
                        "此服务是保持查看器最新、包最新的必要服务。")
 
 READY_FILE_NAME = "ready.json"
+#: 服务/更新器**已经装好**的证据：主程序启动时据此弹「更新已完成」
+APPLIED_FILE_NAME = "applied.json"
+#: 传给更新器副本：应用完成后把 ``Lvus`` 服务重新拉起来（服务自动安装流程用）
+APPLY_RESTART_SERVICE_FLAG = "--apply-update-restart-service"
 LOG_FILE_NAME = "service.log"
 #: 日志滚动：单文件上限 1 MB，保留 3 个历史副本（规格 §2.2）
 LOG_MAX_BYTES = 1024 * 1024
@@ -100,6 +104,295 @@ def program_data_dir() -> str:
     if not base:
         base = os.path.join(os.path.abspath(os.sep), "ProgramData")
     return os.path.join(base, "LakeView")
+
+
+def applied_path() -> str:
+    return os.path.join(program_data_dir(), APPLIED_FILE_NAME)
+
+
+def read_applied() -> Dict[str, Any]:
+    """读 ``%ProgramData%/LakeView/applied.json``；不存在/损坏返回 ``{}``。"""
+    try:
+        with open(applied_path(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def write_applied(data: Dict[str, Any]) -> bool:
+    """原子写 ``applied.json``（``<path>.tmp`` → ``os.replace``）。"""
+    target = applied_path()
+    tmp = target + ".tmp"
+    try:
+        folder = os.path.dirname(target)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8", newline="\n") as handle:
+            json.dump(data or {}, handle, ensure_ascii=False, indent=2,
+                      sort_keys=True)
+        os.replace(tmp, target)
+        return True
+    except Exception:  # noqa: BLE001
+        _remove_quietly(tmp)
+        return False
+
+
+def discard_applied() -> bool:
+    """删除 ``applied.json``（弹过摘要就删；失败由调用方写 ``shown`` 兜底）。"""
+    target = applied_path()
+    try:
+        if os.path.isfile(target):
+            os.remove(target)
+        return not os.path.isfile(target)
+    except OSError:
+        return False
+
+
+def record_applied(staging_dir: str, app_dir: str, result: Dict[str, Any],
+                   *, applied_at: str = "") -> Dict[str, Any]:
+    """把一次成功应用写成 ``applied.json``（服务/更新器两条链路共用）。
+
+    版本/构建号/更新类型/更新日志都取自 staging 里的 ``manifest.json``
+    ——它是 :func:`utils.lkp_package.stage_lkp` 写的规范化副本，一定有。
+
+    Returns:
+        写入的字典；失败返回 ``{}``（**不抛异常**，应用本身已经成功了）。
+    """
+    data: Dict[str, Any] = {
+        "version": "",
+        "build": "",
+        "type": "",
+        "notes": "",
+        "applied_at": applied_at or _now_iso(),
+        "files_applied": int(len((result or {}).get("updated") or [])),
+        "files_removed": int(len((result or {}).get("removed") or [])),
+        "app_dir": str(app_dir or ""),
+        "shown": False,
+    }
+    try:
+        manifest_path = os.path.join(str(staging_dir or ""), "manifest.json")
+        with open(manifest_path, "r", encoding="utf-8-sig") as handle:
+            manifest = json.load(handle)
+        if isinstance(manifest, dict):
+            data["version"] = str(manifest.get("version") or "")
+            data["build"] = str(manifest.get("build_code") or "")
+            data["type"] = str(manifest.get("update_type") or "")
+            data["notes"] = str(manifest.get("notes") or "")
+    except Exception:  # noqa: BLE001 - 读不到 manifest 也要记下"装过了"
+        pass
+    write_applied(data)
+    return data
+
+
+def _process_image_paths() -> List[str]:
+    """枚举所有进程的镜像路径（ctypes，不依赖 Qt / tasklist）。
+
+    失败返回空列表——调用方据此决定「无法判定」。
+    """
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        kernel32.OpenProcess.restype = ctypes.c_void_p
+        kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                         wintypes.DWORD]
+        kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        kernel32.QueryFullProcessImageNameW.argtypes = [
+            ctypes.c_void_p, wintypes.DWORD,
+            ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)]
+        kernel32.CloseHandle.argtypes = [ctypes.c_void_p]
+
+        count = 2048
+        while True:
+            array = (wintypes.DWORD * count)()
+            needed = wintypes.DWORD(0)
+            if not psapi.EnumProcesses(array, ctypes.sizeof(array),
+                                       ctypes.byref(needed)):
+                return []
+            total = int(needed.value) // ctypes.sizeof(wintypes.DWORD)
+            if total < count:
+                break
+            count *= 2
+
+        paths: List[str] = []
+        for index in range(total):
+            pid = int(array[index])
+            if pid <= 0 or pid == os.getpid():
+                continue
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED
+            if not handle:
+                continue
+            try:
+                buffer = ctypes.create_unicode_buffer(1024)
+                size = wintypes.DWORD(len(buffer))
+                if kernel32.QueryFullProcessImageNameW(
+                        handle, 0, buffer, ctypes.byref(size)):
+                    value = buffer.value
+                    if value:
+                        paths.append(value)
+            finally:
+                kernel32.CloseHandle(handle)
+        return paths
+    except Exception:  # noqa: BLE001 - 枚举失败按"无法判定"处理
+        return []
+
+
+def is_main_app_running(*, image_paths: Optional[List[str]] = None
+                        ) -> Tuple[bool, str]:
+    """主程序（``view.exe``）是否有实例在运行（**不含本进程与更新器副本**）。
+
+    Returns:
+        ``(running, 说明)``。**无法判定时按「正在运行」处理**——宁可写
+        ready.json 让主程序下次退出时装，也绝不冒险替换正在被读的文件。
+    """
+    exe_name = os.path.basename(str(sys.executable or "")).lower()
+    if not exe_name:
+        return (True, "无法确定本程序名称")
+    paths = _process_image_paths() if image_paths is None else list(image_paths)
+    if not paths:
+        return (True, "无法枚举进程（保守按运行中处理）")
+    hits = []
+    for path in paths:
+        name = os.path.basename(str(path)).lower()
+        if name == exe_name:
+            hits.append(path)
+    if hits:
+        return (True, "%d 个实例在运行" % len(hits))
+    return (False, "未发现运行中的实例")
+
+
+# ── 计费网络（规格 §7.8：按流量计费的网络默认不下载）──────────────
+#: INetworkListManager（COM）：CLSID 与 IID 都取自 Windows SDK
+_NLM_CLSID = "{DCB00C01-570F-4A9B-8D69-199FDBA5723B}"
+_NLM_IID = "{DCB00005-570F-4A9B-8D69-199FDBA5723B}"
+#: IsConnectionMetered 在 INetworkListManager 虚表中的槽位
+#: （IUnknown 3 + IDispatch 4 + 6 个属性/方法 = 13）
+_NLM_VT_IS_METERED = 13
+_NLM_VT_RELEASE = 2
+
+
+def is_metered_connection() -> bool:
+    """当前网络是否**按流量计费**（手机热点等）。
+
+    实现：``ctypes`` 直调 COM 的 ``INetworkListManager::IsConnectionMetered``
+    （**不装 pywin32**），先 ``CoCreateInstance`` 再按虚表取第 13 个槽。
+
+    **任何失败都返回 False（视为非计费）**——检测不出就把更新卡死，比多花
+    一点流量糟糕得多（用户明确要求这条降级方向）。
+    """
+    if sys.platform != "win32":
+        return False
+    ole32 = None
+    interface = None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+
+        class GUID(ctypes.Structure):
+            _fields_ = [("Data1", wintypes.DWORD),
+                        ("Data2", wintypes.WORD),
+                        ("Data3", wintypes.WORD),
+                        ("Data4", ctypes.c_ubyte * 8)]
+
+        clsid = GUID()
+        iid = GUID()
+        if ole32.CLSIDFromString(ctypes.c_wchar_p(_NLM_CLSID),
+                                 ctypes.byref(clsid)) < 0:
+            return False
+        if ole32.CLSIDFromString(ctypes.c_wchar_p(_NLM_IID),
+                                 ctypes.byref(iid)) < 0:
+            return False
+
+        # 已初始化（RPC_E_CHANGED_MODE = -2147417850）时继续用现有套间
+        ole32.CoInitializeEx(None, 2)  # COINIT_APARTMENTTHREADED
+        pointer = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(ctypes.byref(clsid), None, 1,
+                                    ctypes.byref(iid), ctypes.byref(pointer))
+        if hr < 0 or not pointer.value:
+            return False
+        interface = pointer
+
+        vtable = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))
+        entry = vtable[0]
+        prototype = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p,
+                                       ctypes.POINTER(ctypes.c_short))
+        func = prototype(entry[_NLM_VT_IS_METERED])
+        flag = ctypes.c_short(-1)
+        hr = func(pointer, ctypes.byref(flag))
+        return bool(hr == 0 and flag.value != 0)
+    except Exception:  # noqa: BLE001 - 检测失败按非计费处理
+        return False
+    finally:
+        try:
+            if interface is not None and ole32 is not None:
+                vtable = ctypes.cast(interface,
+                                     ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))
+                release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(
+                    vtable[0][_NLM_VT_RELEASE])
+                release(interface)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def targets_writable(app_dir: str, plan: Any) -> Tuple[bool, str]:
+    """预检：``plan`` 里要替换的每个文件是否**当前可写**（未被占用）。
+
+    为什么先查再做：``updater.apply_update`` 是逐文件替换，中途遇到占用会
+    「装了一半」。服务自动安装必须避免半套状态，所以先一次性探测，任一被
+    占用就整轮放弃（ready.json 留着，主程序退出后仍能装）。
+
+    Returns:
+        ``(全部可写?, 第一个被占用的相对路径)``。文件**不存在**也算可写
+        （新建不需要解开旧锁）。
+    """
+    try:
+        downloads = list(getattr(plan, "download", None) or [])
+    except Exception:  # noqa: BLE001
+        downloads = []
+    for item in downloads:
+        rel = str(getattr(item, "path", "") or "")
+        if not rel:
+            continue
+        target = os.path.join(str(app_dir), *rel.split("/"))
+        if not os.path.exists(target):
+            continue
+        try:
+            with open(target, "r+b"):
+                pass
+        except Exception:  # noqa: BLE001 - 被占用 / 无权限
+            return (False, rel)
+    return (True, "")
+
+
+def start_service(name: str = SERVICE_NAME) -> bool:
+    """启动本服务（更新器副本应用完成后把它拉回来）。失败返回 False。"""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+        manager = advapi32.OpenSCManagerW(None, None, 0x0001)  # CONNECT
+        if not manager:
+            return False
+        try:
+            handle = advapi32.OpenServiceW(manager, ctypes.c_wchar_p(name),
+                                           0x0010)  # START
+            if not handle:
+                return False
+            try:
+                return bool(advapi32.StartServiceW(handle, 0, None))
+            finally:
+                advapi32.CloseServiceHandle(handle)
+        finally:
+            advapi32.CloseServiceHandle(manager)
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def downloads_dir() -> str:
@@ -526,7 +819,10 @@ class ServiceRuntime:
                  opener: Any = None, interval_hours: Optional[int] = None,
                  work_dir: str = "", logger: Optional[ServiceLog] = None,
                  current_version: str = "", index_url: str = "",
-                 channel: str = "", proxy: Optional[str] = None):
+                 channel: str = "", proxy: Optional[str] = None,
+                 apply_when_idle: bool = True, app_dir: str = "",
+                 apply_runner: Any = None, is_running_fn: Any = None,
+                 metered_fn: Any = None, allow_metered: Any = None):
         self.stop_event = stop_event or threading.Event()
         self.opener = opener
         self.interval_hours = (int(interval_hours) if interval_hours
@@ -537,6 +833,17 @@ class ServiceRuntime:
         self.index_url = str(index_url or "") or globals()["index_url"]()
         self._channel = str(channel or "")
         self._proxy = proxy
+        #: 主程序未运行时就地安装（服务自动安装，2026-12-13 用户要求）
+        self.apply_when_idle = bool(apply_when_idle)
+        self.app_dir = str(app_dir or "")
+        #: 测试注入：apply_runner(staging, plan, app_dir) -> dict|None
+        self.apply_runner = apply_runner
+        #: 测试注入：is_running_fn() -> (bool, str)
+        self.is_running_fn = is_running_fn
+        #: 测试注入：metered_fn() -> bool
+        self.metered_fn = metered_fn
+        #: 测试注入：allow_metered（None = 读配置）
+        self.allow_metered = allow_metered
 
     # ── 配置 ────────────────────────────────────────────────
 
@@ -611,6 +918,9 @@ class ServiceRuntime:
                 return result
 
             self.log.info("开始检查补丁索引（当前 %s）" % version)
+            if not self._network_allowed():
+                result["error"] = "当前为计费网络，已跳过（可在设置中允许）"
+                return result
             packages = self._fetch_index()
             if packages is None:
                 result["error"] = "补丁索引不可用（本轮跳过，ready.json 不变）"
@@ -644,6 +954,15 @@ class ServiceRuntime:
                 return result
 
             result.update({"ok": True, "available": True, "path": path})
+
+            # 主程序没在跑 → 直接装完（服务自动安装）；在跑 → 只写 ready.json
+            applied = self._maybe_apply(picked, path)
+            result["applied"] = bool(applied)
+            if applied and not applied.get("deferred"):
+                self.log.info("主程序未运行，已就地安装 %s（applied.json 已写）"
+                              % (os.path.basename(path),))
+                return result
+
             self._write_ready(picked, path)
             self.log.info("已下载 %s → %s，ready.json 已更新"
                           % (os.path.basename(path), self.ready_path()))
@@ -652,6 +971,153 @@ class ServiceRuntime:
             result["error"] = "检查/下载异常：%r" % (exc,)
             self.log.error(result["error"])
             return result
+
+    # ── 计费网络（规格 §7.8）────────────────────────────────
+
+    def _metered_now(self) -> bool:
+        """当前网络是否计费（注入优先）；失败按非计费。"""
+        if self.metered_fn is not None:
+            try:
+                return bool(self.metered_fn())
+            except Exception:  # noqa: BLE001
+                return False
+        return is_metered_connection()
+
+    def _metered_allowed(self) -> bool:
+        """用户是否允许在计费网络上下载（``update_on_metered``）。"""
+        if self.allow_metered is not None:
+            return bool(self.allow_metered)
+        try:
+            from utils.config import AppConfig
+            return bool(AppConfig().get_update_on_metered())
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _network_allowed(self) -> bool:
+        """计费网络门：计费且未允许 → 记日志并跳过本轮（不下载、不改 ready）。"""
+        metered = self._metered_now()
+        if not metered:
+            return True
+        if self._metered_allowed():
+            self.log.info("当前为计费网络，但已允许下载（update_on_metered=True）")
+            return True
+        self.log.info("当前为计费网络，已跳过（可在设置中允许）")
+        return False
+
+    # ── 主程序未运行时自动安装（服务职责）────────────────────
+
+    def _is_running(self) -> Tuple[bool, str]:
+        """主程序是否在运行（注入优先）。"""
+        if self.is_running_fn is not None:
+            try:
+                running, why = self.is_running_fn()
+                return (bool(running), str(why or ""))
+            except Exception as exc:  # noqa: BLE001 - 探测失败按运行中
+                return (True, "探测异常：%r" % (exc,))
+        return is_main_app_running()
+
+    def _maybe_apply(self, package: Dict[str, Any],
+                     path: str) -> Optional[Dict[str, Any]]:
+        """主程序没在跑就装上；在跑就返回 ``None``（调用方写 ready.json）。"""
+        if not self.apply_when_idle:
+            return None
+        running, why = self._is_running()
+        if running:
+            self.log.info("主程序在运行（%s）→ 只写 ready.json，退出后由更新器应用"
+                          % (why or "运行中",))
+            return None
+        return self._apply_package(package, path)
+
+    def _apply_package(self, package: Dict[str, Any],
+                       path: str) -> Optional[Dict[str, Any]]:
+        """解包 → 逐文件复核 → 交给独立更新器替换（服务自己锁着 view.exe）。
+
+        关键点（踩过就知道）：服务本身就是 ``view.exe --update-service``，
+        **它锁着自己的 exe 与已加载的 ``_internal`` 文件**，所以绝不能在
+        本进程里替换。做法是拉一份更新器副本（`make_updater_copy`），让它在
+        本进程退出后替换，并把服务重新拉起来。
+
+        Returns:
+            成功（或已委派给更新器）返回结果字典；任何失败返回 ``None``，
+            **此时 staging 保留、ready.json 照写**，主程序仍可自己装。
+        """
+        from utils import lkp_package, updater
+        version = str(package.get("version") or "")
+        safe_version = "".join(c for c in version if c.isalnum() or c in ".-_")
+        staging = os.path.join(self.work_dir, "staging", safe_version or "update")
+        try:
+            info = lkp_package.read_lkp(path)
+            lkp_package.validate_lkp(info)
+            lkp_package.stage_lkp(info, dest=staging)
+        except Exception as exc:  # noqa: BLE001 - 解包/校验失败：不装
+            self.log.error("解包或校验失败，保留 ready.json 交给主程序：%r" % (exc,))
+            return None
+
+        try:
+            plan = updater.load_plan(staging) or updater.plan_from_staging(staging)
+            if not updater.stage_ready(staging, plan):
+                self.log.error("staging 校验未通过（缺文件或 sha256 不符），不安装")
+                return None
+        except Exception as exc:  # noqa: BLE001
+            self.log.error("读取更新计划失败：%r" % (exc,))
+            return None
+
+        app_dir = self.app_dir or os.path.dirname(str(sys.executable or ""))
+        # 替换前**预检可写性**：任一个目标被占用就直接放弃，绝不留半套
+        writable, blocked = targets_writable(app_dir, plan)
+        if not writable:
+            self.log.error("目标文件被占用（%s），本轮不替换，保留 ready.json"
+                           % (blocked or "?",))
+            return None
+        runner = self.apply_runner or self._spawn_apply_helper
+        try:
+            applied = runner(staging, plan, app_dir)
+        except Exception as exc:  # noqa: BLE001
+            self.log.error("应用更新异常：%r" % (exc,))
+            return None
+        if not applied:
+            return None
+        if applied.get("deferred"):
+            # 更新器副本已拉起：让它等本进程退出，服务随即正常 STOPPED
+            self.log.info("已拉起独立更新器（等本服务退出后替换文件并重启服务）")
+            self.stop_event.set()
+            return applied
+        if applied.get("failed"):
+            self.log.error("替换失败 %d 个文件，保留 ready.json 交给主程序：%s"
+                           % (len(applied["failed"]),
+                              "、".join(applied["failed"][:3])))
+            return None
+        record_applied(staging, app_dir, applied)
+        return applied
+
+    def _spawn_apply_helper(self, staging: str, plan: Any,
+                            app_dir: str) -> Optional[Dict[str, Any]]:
+        """拉起更新器副本（生产路径）：等本服务退出 → 替换 → 重启服务。"""
+        try:
+            import subprocess
+            from utils import updater
+            copy = updater.make_updater_copy(sys.executable, app_dir)
+            if not copy:
+                self.log.error("创建更新器副本失败（同目录与临时目录都不可写）")
+                return None
+            command = [str(copy), "--apply-update", str(staging),
+                       updater.APPLY_UPDATE_WAIT_FLAG, str(os.getpid()),
+                       APPLY_RESTART_SERVICE_FLAG]
+            kwargs: Dict[str, Any] = {
+                "close_fds": True,
+                "stdin": subprocess.DEVNULL,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = (getattr(subprocess, "DETACHED_PROCESS", 8)
+                                          | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000))
+            subprocess.Popen(command, **kwargs)
+            return {"deferred": True, "updated": [], "removed": [], "failed": [],
+                    "helper": os.path.basename(str(copy))}
+        except Exception as exc:  # noqa: BLE001
+            self.log.error("拉起更新器副本失败：%r" % (exc,))
+            return None
 
     def _fetch_index(self) -> Optional[List[Dict[str, Any]]]:
         """取并严格解析 ``index.xml``（委托给模块级 :func:`fetch_index_packages`）。

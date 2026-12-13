@@ -406,6 +406,14 @@ class AppConfig:
             pass
         return value
 
+    def get_update_on_metered(self) -> bool:
+        """是否允许在**按流量计费**的网络上下载更新（默认 False）。"""
+        return bool(self._config.get("update_on_metered", False))
+
+    def set_update_on_metered(self, enabled: bool) -> None:
+        self._config["update_on_metered"] = bool(enabled)
+        self._save_config()
+
     def get_early_access(self) -> bool:
         """「当更新发布时立即获取」：True = 跳过灰度限制（默认 False）。"""
         return bool(self._config.get("early_access", False))

@@ -565,8 +565,14 @@ def _write_update_plan(folder: str, info: LkpInfo) -> bool:
         return False
 
 
-def stage_lkp(info: LkpInfo) -> str:
-    """解包并暂存到 ``pending_update/``，返回该目录。
+def stage_lkp(info: LkpInfo, dest: str = "") -> str:
+    """解包并暂存到 ``pending_update/``（或指定目录），返回该目录。
+
+    Args:
+        info: 已解析的包信息。
+        dest: 目标目录；空串 = ``~/.lake_view/pending_update``。
+            后台服务用 ``%ProgramData%/LakeView/staging/<版本>``（服务以
+            LocalSystem 运行，写不了用户目录），因此这里必须可指定。
 
     流程（严格按规格 §1 第 3–4 步）：
 
@@ -585,7 +591,7 @@ def stage_lkp(info: LkpInfo) -> str:
         raise LkpError(1, "没有可暂存的更新包")
     validate_lkp(info)
 
-    pending = pending_dir()
+    pending = str(dest or "") or pending_dir()
     if os.path.isdir(pending) and not _is_owned(pending):
         # 不是我们写的目录：绝不覆盖（可能是别的程序/旧版本留下的东西）
         raise LkpError(
@@ -594,7 +600,12 @@ def stage_lkp(info: LkpInfo) -> str:
 
     temp_root = tempfile.mkdtemp(prefix="lakeview_update_%d_" % os.getpid())
     try:
-        payload_root = os.path.join(temp_root, PAYLOAD_DIR)
+        # ⚠️ 载荷按**安装目录相对路径平铺**在 staging 根，不再套一层 payload/：
+        #    更新器（utils.updater）是按 ``_update_plan.json`` 里的相对路径去
+        #    ``staging/<rel>`` 取文件的，套一层会导致每个文件都"找不到"→
+        #    自动安装静默失败（2026-12-13 实测踩到）。manifest.json 里仍保留
+        #    ``payload/<rel>`` 的打包形态，两者互不影响。
+        payload_root = temp_root
         os.makedirs(payload_root, exist_ok=True)
         with zipfile.ZipFile(info.path) as zf:
             for item in info.files:
