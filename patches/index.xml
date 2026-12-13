@@ -1,0 +1,4 @@
+<?xml version='1.0' encoding='utf-8'?>
+<lkp-index version="1">
+  <package file="KB2612131.lkp" version="1.9.0" build="26H14" type="feature" level="optional" rollout="100" released="2026-12-13T18:59:29+08:00" sha256="e12a3bb1dbb1f2467b3e6bef23ac9f7d01b98f7ceb57a4fe9d103e06a2a86063" size="255936681" url="" />
+</lkp-index>

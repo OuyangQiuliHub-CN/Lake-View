@@ -114,6 +114,8 @@ class LkpInfo:
     files: List[Dict[str, Any]] = field(default_factory=list)
     eula: str = ""
     path: str = ""
+    #: 可选 ``requires_ack: true``：安装前**必须**弹协议确认（规格 §7.1）
+    requires_ack: bool = False
     #: 下面是解析原样保留的容器标识，供 :func:`validate_lkp` 第 2 条判定
     format: str = ""
     format_version: Optional[int] = None
@@ -349,6 +351,7 @@ def read_lkp(path: str) -> LkpInfo:
         files=_clean_files(manifest.get("files")),
         eula=eula,
         path=text,
+        requires_ack=bool(manifest.get("requires_ack") is True),
         format=_opt_str(manifest.get("format")),
         format_version=format_version,
     )
@@ -529,6 +532,7 @@ def _manifest_payload(info: LkpInfo) -> Dict[str, Any]:
         "update_type": str(info.update_type or ""),
         "min_from": str(info.min_from or ""),
         "notes": str(info.notes or ""),
+        "requires_ack": bool(info.requires_ack),
         "files": [{"path": str(item.get("path") or ""),
                    "sha256": str(item.get("sha256") or "").lower(),
                    "size": int(item.get("size", 0) or 0)}

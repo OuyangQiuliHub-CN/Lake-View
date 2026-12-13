@@ -381,6 +381,39 @@ class AppConfig:
         self._config["update_service_interval_hours"] = max(1, min(168, value))
         self._save_config()
 
+    # ── 灰度推送（规格 §7.2）与「立即获取」（§7.3）──────────────────
+
+    def get_machine_uid(self) -> str:
+        """本机随机 UUID（**首次访问时生成并持久化**，不是硬件指纹）。
+
+        用途：灰度推送的稳定分桶（``sha256(machine_uid + version) % 100``）。
+        必须是随机值且**稳定不变**——硬件指纹会泄露设备信息，且换网卡/插拔
+        硬件会让同一台机器反复进出灰度分组，结果不可复现。
+        """
+        value = str(self._config.get("machine_uid", "") or "").strip()
+        if len(value) == 32 and all(c in "0123456789abcdef" for c in value.lower()):
+            return value.lower()
+        try:
+            import uuid
+            value = uuid.uuid4().hex
+        except Exception:  # noqa: BLE001 - 极端环境下退化为时间戳
+            import time
+            value = ("%032x" % int(time.time() * 1000))[:32]
+        self._config["machine_uid"] = value
+        try:
+            self._save_config()
+        except Exception:  # noqa: BLE001 - 写盘失败也不能让分桶崩
+            pass
+        return value
+
+    def get_early_access(self) -> bool:
+        """「当更新发布时立即获取」：True = 跳过灰度限制（默认 False）。"""
+        return bool(self._config.get("early_access", False))
+
+    def set_early_access(self, enabled: bool) -> None:
+        self._config["early_access"] = bool(enabled)
+        self._save_config()
+
     def get_last_update_check(self) -> float:
         """上次自动检查的时间戳（秒）；0 表示从未检查。"""
         try:

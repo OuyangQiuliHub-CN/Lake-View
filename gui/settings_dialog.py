@@ -14,8 +14,9 @@
 
 from __future__ import annotations
 
+import os
 import sys
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from gui._qt_compat import (
     QAbstractItemView,
@@ -86,6 +87,27 @@ except AttributeError:  # pragma: no cover - PyQt5 兜底
 #: 兜底界面语言（BCP-47 源语言；v2 §0 起不再用 zh_CN 下划线写法）
 _LANG_FALLBACK = "zh-CN"
 
+# ── 更新页文案（规格 §7.3 / §7.4，**原文照抄，不要改写**）────────────
+EARLY_ACCESS_LABEL = "当更新发布时立即获取"
+EARLY_ACCESS_HINT = ("当更新发布时，作为第一批获取这种更新的人员，"
+                     "即便是正式版更新，也可能携带不稳定。")
+BETA_WARN_TITLE = "切换到测试版频道？"
+BETA_WARN_TEXT = ("测试版包含尚未充分验证的新功能与修复，可能不稳定、"
+                  "可能丢失数据。\n建议仅在非关键设备上升级。")
+BETA_WARN_CONTINUE = "继续切换"
+BETA_WARN_CANCEL = "取消"
+BETA_OK_TITLE = "已切换到测试版频道"
+BETA_OK_TEXT = "测试更新仅对 beta 频道可见"
+
+#: 状态列配色（可安装绿 / 待应用蓝 / 其余灰 / 需新版橙）
+STATUS_COLORS = {
+    "可安装": "#107c10",
+    "已下载待应用": "#005a9e",
+    "已是最新": "#666666",
+    "需要更高程序版本": "#a06000",
+    "用户拒绝": "#666666",
+}
+
 # ── Qt5 / Qt6 枚举差异（语言包表格用）──────────────────────────────
 try:  # Qt6
     _SEL_ROWS = QAbstractItemView.SelectionBehavior.SelectRows
@@ -109,6 +131,16 @@ try:
     _READONLY_FLAG = Qt.ItemFlag.ItemIsEditable
 except AttributeError:  # pragma: no cover - PyQt5
     _READONLY_FLAG = Qt.ItemIsEditable
+
+#: 复选框单元格（更新列表的「勾选」列）：Qt6 / Qt5 的枚举嵌套位置不同
+try:  # Qt6
+    _CHECKABLE = Qt.ItemFlag.ItemIsUserCheckable
+    _CHECKED = Qt.CheckState.Checked
+    _UNCHECKED = Qt.CheckState.Unchecked
+except AttributeError:  # pragma: no cover - PyQt5 兜底
+    _CHECKABLE = Qt.ItemIsUserCheckable
+    _CHECKED = Qt.Checked
+    _UNCHECKED = Qt.Unchecked
 
 #: QDialog.Accepted（两套绑定都是 1，但用枚举更清晰）
 try:
@@ -137,38 +169,40 @@ def _log(message):
 
 
 class _UpdateCheckThread(QThread):
-    """后台执行一次「检查更新」，结果经信号回主线程。
+    """后台拉取补丁索引 ``index.xml``（规格 §7.1 / §7.2）。
 
-    为什么必须走线程：``check_for_update`` 内有网络请求（默认超时数十秒），
-    在主线程调用会让整个设置页卡死。该函数本身**绝不抛异常**（失败以
-    ``UpdateInfo.error`` 形式返回），所以这里只需把结果 emit 出去。
+    为什么必须走线程：索引是网络请求，在主线程等待会让整个设置页卡死。
+    灰度过滤也在**这里**做（复用 ``utils.update_service.visible_packages``，
+    与后台服务同一套判定，不会出现"列表能看到、服务不下载"）。
+
+    ``run`` **绝不抛异常**：结果统一是 dict，失败只填 ``error``。
     """
 
     done = pyqtSignal(object)
 
     def __init__(self, current_version: str, channel: str, proxy: str,
-                 parent=None):
+                 early_access: bool = False, parent=None):
         super().__init__(parent)
         self._current = current_version
         self._channel = channel
         self._proxy = proxy
+        self._early = bool(early_access)
 
     def run(self) -> None:  # noqa: D401 - 线程入口
-        info = None
+        result = {"packages": [], "error": "", "current": self._current,
+                  "channel": self._channel, "early_access": self._early}
         try:
-            from utils.auto_update import check_for_update
-            info = check_for_update(
-                self._current, self._channel, proxy=self._proxy)
+            from utils import update_service
+            packages, error = update_service.fetch_index_packages()
+            if error:
+                result["error"] = error
+            else:
+                result["packages"] = update_service.visible_packages(
+                    packages, early_access=self._early, channel=self._channel)
+                result["total"] = len(packages)
         except Exception as exc:  # noqa: BLE001 - 兜底，绝不崩线程
-            class _Err:
-                error = "检查更新异常：%r" % (exc,)
-                available = False
-                current_version = self._current
-                latest_version = ""
-                latest_full_version = ""
-                download_url = ""
-            info = _Err()
-        self.done.emit(info)
+            result["error"] = "检查更新异常：%r" % (exc,)
+        self.done.emit(result)
 
 
 class _LangPackJobThread(QThread):
@@ -1142,6 +1176,27 @@ class SettingsDialog(QDialog):
         ch_hint.setWordWrap(True)
         ch_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
         g_layout.addWidget(ch_hint)
+
+        # 「当更新发布时立即获取」（规格 §7.3）：跳过灰度，**不改频道**
+        self.early_access_check = QCheckBox(EARLY_ACCESS_LABEL, group)
+        try:
+            self.early_access_check.setChecked(self.config.get_early_access())
+        except Exception:  # noqa: BLE001 - 老配置无此键时默认不勾
+            self.early_access_check.setChecked(False)
+        self.early_access_check.toggled.connect(self._on_setting_changed)
+        g_layout.addWidget(self.early_access_check)
+        early_hint = QLabel(EARLY_ACCESS_HINT, group)
+        early_hint.setWordWrap(True)
+        early_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        g_layout.addWidget(early_hint)
+
+        # 从 release 切到 beta：必须确认（规格 §7.4）；切回 release 不确认
+        self._last_channel = self.update_channel_combo.currentData() or "release"
+        try:
+            self.update_channel_combo.currentIndexChanged.connect(
+                self._on_update_channel_changed)
+        except Exception:  # noqa: BLE001
+            pass
         container_layout.addWidget(title)
         container_layout.addWidget(group)
 
@@ -1213,32 +1268,80 @@ class SettingsDialog(QDialog):
         container_layout.addWidget(title)
         container_layout.addWidget(group)
 
-        # ④ 检查更新
+        # ④ 检查更新 + 可用更新列表（规格 §7.1，Windows Update 式）
         title, group = self._make_section("检查更新", container)
         c_layout = QVBoxLayout(group)
         c_layout.setContentsMargins(0, 0, 0, 0)
         c_layout.setSpacing(6)
+
+        top_row = QHBoxLayout()
+        top_row.setSpacing(6)
         self.update_check_btn = QPushButton("立即检查更新", group)
         self.update_check_btn.clicked.connect(self._on_check_update_clicked)
-        c_layout.addWidget(self.update_check_btn)
+        top_row.addWidget(self.update_check_btn)
+        # 本版更新日志（读取安装目录 _internal/CHANGELOG.md，不联网）
+        self.this_version_log_btn = QPushButton("查看本版更新日志", group)
+        self.this_version_log_btn.clicked.connect(self._show_this_version_log)
+        top_row.addWidget(self.this_version_log_btn)
+        top_row.addStretch(1)
+        c_layout.addLayout(top_row)
+
         # 上次检查时间（自动检查会更新它，用户能确认「多久没查了」）
         self.last_check_label = QLabel(self._last_check_text(), group)
         self.last_check_label.setStyleSheet(
             "QLabel{color:#666666;font-size:12px;}")
-        group.layout().addWidget(self.last_check_label)
-
-        # 本版更新日志（读取安装目录 _internal/CHANGELOG.md，不联网）
-        self.this_version_log_btn = QPushButton("查看本版更新日志", group)
-        self.this_version_log_btn.clicked.connect(self._show_this_version_log)
-        group.layout().addWidget(self.this_version_log_btn)
+        c_layout.addWidget(self.last_check_label)
 
         self.update_status_label = QLabel("尚未检查", group)
         self.update_status_label.setWordWrap(True)
         self.update_status_label.setStyleSheet(
             "QLabel{color:#555555;font-size:12px;}")
         c_layout.addWidget(self.update_status_label)
+
+        # ── 列表：勾选 · 级别 · 标题 · 类型 · 大小 · 状态 · 操作 ──
+        self.update_table = QTableWidget(0, 7, group)
+        self.update_table.setHorizontalHeaderLabels(
+            ["", "级别", "标题", "类型", "大小", "状态", "操作"])
+        self.update_table.verticalHeader().setVisible(False)
+        self.update_table.setSelectionMode(_SEL_SINGLE)
+        self.update_table.setEditTriggers(_NO_EDIT)
+        self.update_table.setShowGrid(False)
+        self.update_table.setMinimumHeight(160)
+        self.update_table.setVisible(False)
+        _uhdr = self.update_table.horizontalHeader()
+        _uhdr.setSectionResizeMode(0, _HV_CONTENTS)
+        _uhdr.setSectionResizeMode(1, _HV_CONTENTS)
+        _uhdr.setSectionResizeMode(2, _HV_STRETCH)
+        _uhdr.setSectionResizeMode(3, _HV_CONTENTS)
+        _uhdr.setSectionResizeMode(4, _HV_CONTENTS)
+        _uhdr.setSectionResizeMode(5, _HV_CONTENTS)
+        _uhdr.setSectionResizeMode(6, _HV_CONTENTS)
+        c_layout.addWidget(self.update_table)
+        #: 列表当前展示的包（顺序与表格行一一对应）
+        self._avail_packages: List[Dict] = []
+        #: 用户拒绝过 EULA 的版本（列表状态显示「用户拒绝」）
+        self._refused_versions: set = set()
+
+        btn_row = QHBoxLayout()
+        btn_row.setSpacing(6)
+        self.install_selected_btn = QPushButton("安装选中", group)
+        self.install_selected_btn.clicked.connect(
+            self._on_install_selected_clicked)
+        self.install_selected_btn.setEnabled(False)
+        btn_row.addWidget(self.install_selected_btn)
+        self.select_all_btn = QPushButton("全选", group)
+        self.select_all_btn.clicked.connect(lambda: self._set_all_checked(True))
+        btn_row.addWidget(self.select_all_btn)
+        self.clear_all_btn = QPushButton("清空", group)
+        self.clear_all_btn.clicked.connect(lambda: self._set_all_checked(False))
+        btn_row.addWidget(self.clear_all_btn)
+        btn_row.addStretch(1)
+        c_layout.addLayout(btn_row)
+
         upd_hint = QLabel(
-            "差异化更新：只下变化了的文件，程序退出时由独立更新器替换。",
+            "重要更新默认勾选，可选与测试更新需自行勾选。"
+            "安装会把更新包暂存到本机，程序退出时由独立更新器替换文件；"
+            "同一时刻只保留**最新一个**待应用更新（后装的覆盖先装的）。",
             group)
         upd_hint.setWordWrap(True)
         upd_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
@@ -1304,34 +1407,361 @@ class SettingsDialog(QDialog):
         return page
 
     def _on_check_update_clicked(self) -> None:
-        """后台检查更新（绝不阻塞 UI，也绝不真联网失败时抛异常）。"""
+        """后台拉补丁索引（灰度与频道过滤在子线程里做，规格 §7.2）。"""
         from utils.version import VERSION
         channel = self.update_channel_combo.currentData() or "release"
+        early = bool(self.early_access_check.isChecked())
         proxy = self.config.build_update_proxy_url()
         self.update_status_label.setText("正在检查…")
         self.update_check_btn.setEnabled(False)
-        self._update_thread = _UpdateCheckThread(VERSION, channel, proxy, self)
+        self._update_thread = _UpdateCheckThread(
+            VERSION, channel, proxy, early, self)
         self._update_thread.done.connect(self._on_update_checked)
         self._update_thread.start()
 
-    def _on_update_checked(self, info) -> None:
-        """检查结果回到主线程后更新状态文案。"""
+    def _on_update_checked(self, result) -> None:
+        """检查结果回到主线程：刷新状态行与更新列表（规格 §7.1）。"""
         self.update_check_btn.setEnabled(True)
+        payload = result if isinstance(result, dict) else {}
+        error = str(payload.get("error") or "")
+        if error:
+            self.update_status_label.setText("检查失败：%s" % error)
+            self._avail_packages = []
+            self.update_table.setRowCount(0)
+            self.update_table.setVisible(False)
+            self._update_install_button_state()
+            return
+        packages = list(payload.get("packages") or [])
+        self._fill_update_table(packages, payload)
+
+    # ── 更新列表（规格 §7.1）────────────────────────────────────
+
+    @staticmethod
+    def _fmt_size(value) -> str:
+        """字节 → ``157 MB`` / ``1.2 GB``（显示用）。"""
         try:
-            if getattr(info, "error", ""):
-                self.update_status_label.setText("检查失败：%s" % info.error)
-            elif getattr(info, "available", False):
-                self.update_status_label.setText(
-                    "发现新版本 %s（当前 %s）\n发布页：%s" % (
-                        getattr(info, "latest_full_version", "")
-                        or getattr(info, "latest_version", ""),
-                        getattr(info, "current_version", ""),
-                        getattr(info, "download_url", "") or "—"))
+            size = int(value or 0)
+        except (TypeError, ValueError):
+            size = 0
+        if size <= 0:
+            return "—"
+        for unit, step in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+            if size >= step:
+                return ("%.1f %s" % (size / float(step), unit)).replace(".0 ", " ")
+        return "%d B" % size
+
+    @staticmethod
+    def _type_label(kind: str) -> str:
+        """``quality`` → 质量更新（复用「发现新版本」对话框的同一张表）。"""
+        try:
+            from gui.update_available_dialog import UPDATE_TYPE_LABELS
+            return UPDATE_TYPE_LABELS.get(str(kind or "").lower(),
+                                          str(kind or "其他更新"))
+        except Exception:  # noqa: BLE001 - 导入失败也不影响列表
+            return str(kind or "其他更新")
+
+    def _pending_version(self) -> str:
+        """本地 ``pending_update`` 里的版本（没有就是空串）。"""
+        try:
+            from utils import lkp_package
+            return str(lkp_package.read_ready().get("version") or "")
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _status_text(self, package: Dict) -> str:
+        """状态列文案：用户拒绝优先，其余按 rollout.status_of 计算。"""
+        from utils import rollout
+        version = str((package or {}).get("version") or "")
+        if version and version in self._refused_versions:
+            return "用户拒绝"
+        return rollout.status_of(package, self._current_version(),
+                                 self._pending_version())
+
+    @staticmethod
+    def _current_version() -> str:
+        try:
+            from utils.version import VERSION
+            return str(VERSION)
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _fill_update_table(self, packages: List[Dict], meta: Optional[Dict] = None) -> None:
+        """填充更新列表：勾选框 / 级别 / 标题 / 类型 / 大小 / 状态 / 操作。"""
+        from utils import rollout
+        meta = meta or {}
+        self._avail_packages = list(packages or [])
+        total = int(meta.get("total") or len(self._avail_packages))
+        hidden = max(0, total - len(self._avail_packages))
+        channel = str(meta.get("channel") or "release")
+        visible_count = len(self._avail_packages)
+        if visible_count:
+            text = "当前 %s · 通道 %s · 可见更新 %d 个" % (
+                self._current_version(), channel, visible_count)
+        else:
+            text = "当前 %s · 通道 %s · 暂无可用更新" % (
+                self._current_version(), channel)
+        if hidden:
+            text += "（另有 %d 个因灰度或频道不可见）" % hidden
+        if meta.get("early_access"):
+            text += " · 已开启「立即获取」"
+        self.update_status_label.setText(text)
+
+        self.update_table.setRowCount(visible_count)
+        for row, package in enumerate(self._avail_packages):
+            check_item = QTableWidgetItem("")
+            check_item.setFlags(check_item.flags() | _CHECKABLE)
+            check_item.setFlags(check_item.flags() & ~_READONLY_FLAG)
+            check_item.setCheckState(
+                _CHECKED if rollout.default_checked(package) else _UNCHECKED)
+            self.update_table.setItem(row, 0, check_item)
+
+            level = rollout.level_of(package)
+            level_item = QTableWidgetItem(rollout.level_label(level))
+            level_item.setForeground(QColor(rollout.level_color(level)))
+            level_item.setFlags(level_item.flags() & ~_READONLY_FLAG)
+            self.update_table.setItem(row, 1, level_item)
+
+            version = str(package.get("version") or "")
+            title_text = ("Lake View %s" % version) if version else str(
+                package.get("file") or "?")
+            title_item = QTableWidgetItem(title_text)
+            title_item.setToolTip(str(package.get("file") or ""))
+            title_item.setFlags(title_item.flags() & ~_READONLY_FLAG)
+            self.update_table.setItem(row, 2, title_item)
+
+            type_item = QTableWidgetItem(self._type_label(package.get("type")))
+            type_item.setFlags(type_item.flags() & ~_READONLY_FLAG)
+            self.update_table.setItem(row, 3, type_item)
+
+            size_item = QTableWidgetItem(self._fmt_size(package.get("size")))
+            size_item.setFlags(size_item.flags() & ~_READONLY_FLAG)
+            self.update_table.setItem(row, 4, size_item)
+
+            status_item = QTableWidgetItem(self._status_text(package))
+            status_item.setForeground(
+                QColor(STATUS_COLORS.get(status_item.text(), "#666666")))
+            status_item.setFlags(status_item.flags() & ~_READONLY_FLAG)
+            self.update_table.setItem(row, 5, status_item)
+
+            btn = QPushButton("安装", self.update_table)
+            btn.clicked.connect(
+                lambda *_a, r=row: self._on_install_row_clicked(r))
+            self.update_table.setCellWidget(row, 6, btn)
+        self.update_table.setVisible(bool(visible_count))
+        self._refresh_update_statuses()
+
+    def _refresh_update_statuses(self) -> None:
+        """只重算状态列与操作按钮可用性（安装后 pending 变了要刷新）。"""
+        from utils import rollout
+        pending_version = self._pending_version()
+        for row, package in enumerate(self._avail_packages):
+            status = self._status_text(package)
+            item = self.update_table.item(row, 5)
+            if item is not None:
+                item.setText(status)
+                item.setForeground(QColor(STATUS_COLORS.get(status, "#666666")))
+            btn = self.update_table.cellWidget(row, 6)
+            if isinstance(btn, QPushButton):
+                btn.setEnabled(status == rollout.STATUS_INSTALLABLE)
+        self._update_install_button_state()
+        _ = pending_version
+
+    def _set_all_checked(self, checked: bool) -> None:
+        """全选 / 清空（只影响勾选列，不改变状态）。"""
+        state = _CHECKED if checked else _UNCHECKED
+        for row in range(self.update_table.rowCount()):
+            item = self.update_table.item(row, 0)
+            if item is not None:
+                item.setCheckState(state)
+        self._update_install_button_state()
+
+    def _checked_rows(self) -> List[int]:
+        rows: List[int] = []
+        for row in range(self.update_table.rowCount()):
+            item = self.update_table.item(row, 0)
+            if item is not None and item.checkState() == _CHECKED:
+                rows.append(row)
+        return rows
+
+    def _update_install_button_state(self) -> None:
+        """「安装选中」只在至少勾了一行时可用。"""
+        if not hasattr(self, "install_selected_btn"):
+            return
+        self.install_selected_btn.setEnabled(bool(self._checked_rows()))
+
+    def _on_install_row_clicked(self, row: int) -> None:
+        """单行「安装」：等同只勾这一行后点「安装选中」。"""
+        if 0 <= row < len(self._avail_packages):
+            self._start_install([self._avail_packages[row]])
+
+    def _on_install_selected_clicked(self) -> None:
+        rows = self._checked_rows()
+        packages = [self._avail_packages[r] for r in rows
+                    if 0 <= r < len(self._avail_packages)]
+        if not packages:
+            QMessageBox.information(self, "没有可安装的更新",
+                                    "请先勾选状态为「可安装」的更新。")
+            return
+        self._start_install(packages)
+
+    def _start_install(self, packages: List[Dict]) -> None:
+        """批量安装：先下载+校验（后台），再逐个校验并落 pending（主线程）。"""
+        from utils import lkp_package, rollout
+        pending_version = str(lkp_package.read_ready().get("version") or "")
+        usable = [p for p in packages
+                  if rollout.status_of(p, self._current_version(), pending_version)
+                  == rollout.STATUS_INSTALLABLE]
+        skipped = len(packages) - len(usable)
+        if not usable:
+            QMessageBox.information(
+                self, "没有可安装的更新",
+                "选中的更新都已是最新或已下载待应用，无需重复安装。")
+            return
+
+        import tempfile
+        dest = tempfile.mkdtemp(prefix="lakeview-updates-")
+        self.update_check_btn.setEnabled(False)
+        if hasattr(self, "install_selected_btn"):
+            self.install_selected_btn.setEnabled(False)
+        self.update_status_label.setText("正在下载 %d 个更新…" % len(usable))
+
+        def job():
+            from utils import update_service
+            opener = update_service.config_opener()
+            results = []
+            for package in usable:
+                path, error = update_service.download_package(
+                    package, dest, opener=opener)
+                results.append({"package": package, "path": path, "error": error})
+            return {"results": results, "dest": dest, "skipped": skipped}
+
+        self._install_thread = _LangPackJobThread(job, self)
+        self._install_thread.done.connect(self._on_packages_downloaded)
+        self._install_thread.start()
+
+    def _on_packages_downloaded(self, result) -> None:
+        """下载完成：逐个校验 → （需要时）EULA 确认 → 暂存到 pending。"""
+        self.update_check_btn.setEnabled(True)
+        payload = result if isinstance(result, dict) else {}
+        results = list(payload.get("results") or [])
+        installed: List[str] = []
+        failed: List[str] = []
+        refused: List[str] = []
+        for item in results:
+            package = item.get("package") or {}
+            label = str(package.get("version") or package.get("file") or "?")
+            if item.get("error"):
+                failed.append("%s：%s" % (label, item["error"]))
+                continue
+            ok, reason, was_refused = self._install_one_package(
+                str(item.get("path") or ""))
+            if ok:
+                installed.append(label)
+            elif was_refused:
+                refused.append(label)
+                self._refused_versions.add(str(package.get("version") or ""))
             else:
-                self.update_status_label.setText(
-                    "已是最新版本（%s）" % getattr(info, "current_version", ""))
+                failed.append("%s：%s" % (label, reason))
+
+        self._refresh_update_statuses()
+        self.update_status_label.setText(
+            "安装完成：已准备 %d 个，拒绝 %d 个，失败 %d 个"
+            % (len(installed), len(refused), len(failed)))
+        lines = []
+        if installed:
+            lines.append("已准备 %d 个更新：%s\n程序退出后自动应用"
+                         "（同一时刻只保留最新一个待应用更新，后装的会覆盖先装的）。"
+                         % (len(installed), "、".join(installed)))
+        if refused:
+            lines.append("已跳过 %d 个（未同意许可条款）：%s"
+                         % (len(refused), "、".join(refused)))
+        if failed:
+            lines.append("失败 %d 个：\n%s" % (len(failed), "\n".join(failed)))
+        if not lines:
+            lines.append("没有安装任何更新。")
+        QMessageBox.information(self, "安装更新", "\n\n".join(lines))
+
+    def _install_one_package(self, path: str):
+        """校验 → （``requires_ack`` 时）弹协议确认 → 暂存。
+
+        Returns:
+            ``(ok, reason, refused)``；``refused=True`` 表示用户拒绝许可条款
+            （**只跳过这一个包**，规格 §7.1）。
+        """
+        from utils import lkp_package
+        if not path or not os.path.isfile(path):
+            return (False, "更新包文件不存在", False)
+        try:
+            info = lkp_package.read_lkp(path)
+            lkp_package.validate_lkp(info)
+        except lkp_package.LkpError as exc:
+            return (False, str(exc), False)
         except Exception as exc:  # noqa: BLE001
-            self.update_status_label.setText("检查结果解析失败：%r" % (exc,))
+            return (False, "无法读取更新包：%r" % (exc,), False)
+
+        if info.requires_ack:
+            # 复用更新包安装器的 EULA 区与同意勾选（不另做一套，规格 §7.1）
+            try:
+                from gui.lkp_install_dialog import LkpInstallerDialog
+                dialog = LkpInstallerDialog(self, path, final_message=False)
+                accepted = dialog.exec() == _DLG_ACCEPTED
+            except Exception as exc:  # noqa: BLE001 - 弹框失败按"拒绝"处理
+                return (False, "无法显示许可条款：%r" % (exc,), True)
+            if not (accepted and getattr(dialog, "staged_ok", False)):
+                return (False, "未同意许可条款", True)
+            return (True, "", False)
+
+        try:
+            lkp_package.stage_lkp(info)
+        except Exception as exc:  # noqa: BLE001
+            return (False, "写入待应用目录失败：%r" % (exc,), False)
+        return (True, "", False)
+
+    # ── 频道切换（规格 §7.4）────────────────────────────────────
+
+    def _on_update_channel_changed(self, _index=None) -> None:
+        """release → beta 必须确认；取消则**回滚下拉且不写配置**。"""
+        new_channel = self.update_channel_combo.currentData() or "release"
+        previous = getattr(self, "_last_channel", "release")
+        if new_channel == previous:
+            return
+        if new_channel == "beta" and previous == "release":
+            if not self._confirm_switch_to_beta():
+                # 回滚：blockSignals 防止再次触发本槽
+                self.update_channel_combo.blockSignals(True)
+                try:
+                    self.update_channel_combo.setCurrentIndex(
+                        self.update_channel_combo.findData("release"))
+                finally:
+                    self.update_channel_combo.blockSignals(False)
+                return
+            try:
+                self.config.set_update_channel("beta")
+            except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+                _log("写入测试版频道失败: %r" % (exc,))
+            self._last_channel = "beta"
+            QMessageBox.information(self, BETA_OK_TITLE, BETA_OK_TEXT)
+        else:
+            # 切回 release：降风险方向，不需要确认
+            self._last_channel = new_channel
+        self._on_setting_changed()
+
+    def _confirm_switch_to_beta(self) -> bool:
+        """「切换到测试版频道？」确认框；点「继续切换」返回 True。"""
+        box = QMessageBox(self)
+        try:
+            box.setIcon(QMessageBox.Icon.Warning)
+        except AttributeError:  # pragma: no cover - PyQt5
+            box.setIcon(QMessageBox.Warning)
+        box.setWindowTitle(BETA_WARN_TITLE)
+        box.setText(BETA_WARN_TEXT)
+        proceed = box.addButton(BETA_WARN_CONTINUE, QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(BETA_WARN_CANCEL, QMessageBox.ButtonRole.RejectRole)
+        try:
+            box.exec()
+        except Exception:  # noqa: BLE001 - 弹框失败按取消处理（保守）
+            return False
+        return box.clickedButton() is proceed
 
     # ── 语言包更新（独立通道，规格 §11）────────────────────────
 
@@ -1529,6 +1959,12 @@ class SettingsDialog(QDialog):
                 self.update_proxy_pass_edit.text())
             try:
                 self.config.set_auto_check_update(self.auto_check_check.isChecked())
+            except Exception:  # noqa: BLE001 - 老配置无此控件时忽略
+                pass
+            # 「当更新发布时立即获取」（规格 §7.3）：只影响灰度可见性，不改频道
+            try:
+                self.config.set_early_access(
+                    bool(self.early_access_check.isChecked()))
             except Exception:  # noqa: BLE001 - 老配置无此控件时忽略
                 pass
         except Exception as exc:  # noqa: BLE001 - 写盘失败只记录

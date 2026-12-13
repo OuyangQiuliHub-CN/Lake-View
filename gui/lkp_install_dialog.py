@@ -106,7 +106,14 @@ class LkpInstallerDialog(QDialog):
 
     staged = pyqtSignal(str)
 
-    def __init__(self, parent: QWidget = None, path: str = ""):
+    def __init__(self, parent: QWidget = None, path: str = "",
+                 final_message: bool = True):
+        """Args:
+            path: ``.lkp`` 路径。
+            final_message: 安装成功后是否弹「已准备就绪 + 立即重启应用」。
+                设置页多选安装时传 **False**（它自己在最后统一提示一次，
+                逐个弹框会打断批量安装）。
+        """
         super().__init__(parent)
         self._path = str(path or "")
         self._info = None           # 通过校验才有值
@@ -114,6 +121,9 @@ class LkpInstallerDialog(QDialog):
         #: 用户点了「立即重启应用」：调用方应在 exec() 返回后立刻退出进程，
         #: 否则独立更新器会一直等本进程释放文件锁。
         self.restart_requested = False
+        #: 是否真的完成了暂存（设置页据此判断「接受并安装成功」）
+        self.staged_ok = False
+        self._final_message = bool(final_message)
         self.setWindowTitle(DIALOG_TITLE)
         self.setModal(True)
         self.resize(620, 520)
@@ -295,10 +305,16 @@ class LkpInstallerDialog(QDialog):
             return False
 
         self._info = info
+        self.staged_ok = True
         try:
             self.staged.emit(target)
         except Exception:  # noqa: BLE001
             pass
+
+        if not self._final_message:
+            # 批量安装：不逐个弹框，由调用方统一提示
+            self.accept()
+            return True
 
         # 3) 提示「退出后应用」，并给「立即重启应用」
         box = QMessageBox(self)

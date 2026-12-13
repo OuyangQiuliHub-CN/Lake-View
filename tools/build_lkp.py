@@ -185,10 +185,12 @@ def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
     target = os.path.join(OUT_DIR, _lkp_filename(version, build_code, update_type))
     tmp = target + ".tmp"
-    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    # 用 LZMA（不是 deflate）：载荷里有 PyInstaller 的 zip 与 Qt DLL，deflate 几乎
+    # 压不动（实测 244 MB），LZMA 能压到接近安装包的 166 MB —— 用户要下载它。
+    with zipfile.ZipFile(tmp, "w", zipfile.ZIP_LZMA) as zf:
         def _put(name: str, data: bytes) -> None:
             info = zipfile.ZipInfo(name, date_time=_FIXED_TIME)
-            info.compress_type = zipfile.ZIP_DEFLATED
+            info.compress_type = zipfile.ZIP_LZMA
             info.external_attr = 0o644 << 16
             zf.writestr(info, data)
 

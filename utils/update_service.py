@@ -16,6 +16,12 @@
 * **不替换正在运行的程序文件**：服务只把新版本下载到
   ``%ProgramData%\\LakeView\\downloads\\`` 并写 ``ready.json``；真正的替换
   交给主程序退出后的独立更新器（规格 §2.2「不做」那一条）。
+* **检查来源是补丁索引**：读主仓库 ``patches/index.xml``（规格 §5.3），
+  **不再**查 GitHub Release API。选包规则：版本高于当前 ``VERSION`` 者取
+  最高；下载后必须核对 ``sha256`` 与 ``size``，不符即弃用并记日志；
+  索引坏（XML 解析失败 / 缺必备属性）→ 记日志**本轮跳过**，不改 ``ready.json``。
+* **版本号兼容两套结构**（规格 §5.2）：``1.8.1`` 与 ``27.1.1-27H1`` 都能比较，
+  解析失败就跳过该轮，绝不抛异常。
 * **失败静默重试**：一次网络失败只记日志，绝不退出进程——服务被 SCM
   判成「意外终止」会触发恢复策略，用户会看到一个莫名重启的后台服务。
 * **可被停止唤醒的 sleep**：用 ``threading.Event.wait(秒)``，``sc stop``
@@ -249,6 +255,10 @@ def parse_index_xml(data: Any) -> List[Dict[str, Any]]:
             "released": attrs.get("released", ""),
             # 频道等级（可选）：``beta`` 表示测试包，只发给 beta 频道用户
             "level": attrs.get("level", ""),
+            # 灰度百分比（可选，1–100，缺省 100 = 全员可见；规格 §7.2）
+            "rollout": attrs.get("rollout", ""),
+            # 最低程序版本（可选）：低于它时列表显示「需要更高程序版本」
+            "min_app": attrs.get("min_app", ""),
             # ``tools/build_lkp.py`` 会写可选 url（发布到 Release 后的资产地址）；
             # 为空时客户端按「索引同目录 + file」解析（工具里就是这么约定的）
             "url": attrs.get("url", ""),
@@ -276,6 +286,161 @@ def pick_package(packages: List[Dict[str, Any]],
         if best_key is None or key > best_key:
             best, best_key = item, key
     return best
+
+
+def config_opener():
+    """按 :class:`utils.config.AppConfig` 的代理设置构造 opener（HTTP/SOCKS）。
+
+    设置页与「下载」共用；构造失败返回 ``None``（调用方按"没有网络"处理）。
+    """
+    try:
+        from utils.config import AppConfig
+        from utils.proxy import build_opener
+        cfg = AppConfig()
+        return build_opener(cfg.get_update_proxy(), cfg.get_update_proxy_type(),
+                            cfg.get_update_proxy_user(),
+                            cfg.get_update_proxy_password())
+    except Exception:  # noqa: BLE001 - 代理配置错误不该让调用方崩
+        return None
+
+
+def fetch_index_packages(*, opener: Any = None, index_url: str = "") -> Tuple[List[Dict[str, Any]], str]:
+    """取并严格解析 ``index.xml``（服务与设置页共用）。
+
+    Args:
+        opener: 可注入 opener（测试用假响应）；None 时按配置构造。
+        index_url: 覆盖索引地址；空串用 :func:`index_url`。
+
+    Returns:
+        ``(packages, error)``。**失败时 packages 为空、error 为人话原因**，
+        绝不抛异常（设置页要把原因显示出来，服务要记日志后跳过本轮）。
+    """
+    url = str(index_url or "") or globals()["index_url"]()
+    net = opener if opener is not None else config_opener()
+    if net is None:
+        return [], "无法初始化网络请求（代理配置不可用）"
+
+    response = None
+    try:
+        import urllib.request
+        request = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
+        response = net.open(request, timeout=30.0)
+        raw = response.read(INDEX_MAX_BYTES + 1)
+    except Exception as exc:  # noqa: BLE001 - 网络错误只返回原因
+        return [], "读取补丁索引失败：%r" % (exc,)
+    finally:
+        try:
+            if response is not None:
+                response.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    if len(raw) > INDEX_MAX_BYTES:
+        return [], "补丁索引超过 %d 字节上限" % INDEX_MAX_BYTES
+    try:
+        return parse_index_xml(raw), ""
+    except LkpIndexError as exc:
+        return [], "补丁索引格式错误：%s" % exc
+
+
+def download_package(package: Dict[str, Any], dest_dir: str, *,
+                     opener: Any = None, index_url: str = "",
+                     stop_event: Optional[threading.Event] = None) -> Tuple[str, str]:
+    """下载并校验一个索引条目（服务与设置页共用同一套校验）。
+
+    ``url`` 优先用索引里的属性；为空时按「索引同目录 + file」解析
+    （与 ``tools/build_lkp.py`` 的约定一致）。**sha256 与 size 都要核对**。
+
+    Returns:
+        ``(path, error)``；失败时 path 为空串、error 为原因（已清理 ``.part``）。
+    """
+    name = str((package or {}).get("file") or (package or {}).get("name") or "")
+    name = os.path.basename(name).replace("\\", "_").replace("/", "_")
+    if not name:
+        return "", "索引条目缺少 file 属性"
+    base_url = str(index_url or "") or globals()["index_url"]()
+    from urllib.parse import urljoin
+    url = str((package or {}).get("url") or "").strip() or urljoin(base_url, name)
+    try:
+        expected_sha = str((package or {}).get("sha256") or "").lower()
+        expected_size = int((package or {}).get("size") or 0)
+    except (TypeError, ValueError):
+        expected_sha, expected_size = "", 0
+
+    net = opener if opener is not None else config_opener()
+    if net is None:
+        return "", "没有可用的网络 opener"
+
+    try:
+        os.makedirs(dest_dir, exist_ok=True)
+    except Exception as exc:  # noqa: BLE001
+        return "", "无法创建下载目录：%r" % (exc,)
+
+    target = os.path.join(dest_dir, name)
+    part = target + ".part"
+    response = None
+    written = 0
+    digest = hashlib.sha256()
+    try:
+        import urllib.request
+        request = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
+        response = net.open(request, timeout=60.0)
+        with open(part, "wb") as handle:
+            while True:
+                if stop_event is not None and stop_event.is_set():
+                    _remove_quietly(part)
+                    return "", "下载被中止"
+                block = response.read(_CHUNK)
+                if not block:
+                    break
+                handle.write(block)
+                digest.update(block)
+                written += len(block)
+    except Exception as exc:  # noqa: BLE001 - 网络错误只返回原因
+        _remove_quietly(part)
+        return "", "下载 %s 失败：%r" % (name, exc)
+    finally:
+        try:
+            if response is not None:
+                response.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    actual_sha = digest.hexdigest()
+    if expected_size and written != expected_size:
+        _remove_quietly(part)
+        return "", "%s 的大小与索引不符（索引 %d，实际 %d）" % (name, expected_size, written)
+    if expected_sha and actual_sha != expected_sha:
+        _remove_quietly(part)
+        return "", "%s 的 sha256 与索引不符" % name
+    try:
+        os.replace(part, target)
+    except OSError as exc:
+        _remove_quietly(part)
+        return "", "下载落盘失败：%r" % (exc,)
+    return target, ""
+
+
+def visible_packages(packages: List[Dict[str, Any]], *, uid: str = "",
+                     early_access: bool = False, channel: str = "release"
+                     ) -> List[Dict[str, Any]]:
+    """按灰度与频道过滤（规格 §7.2）：服务与设置页共用。
+
+    * 灰度：:func:`utils.rollout.is_visible`（稳定分桶）；
+    * 频道：``level="beta"`` 的包只对 beta 频道可见。
+    """
+    from utils import rollout
+    use_uid = uid or rollout.machine_uid()
+    result: List[Dict[str, Any]] = []
+    for item in packages or []:
+        if not rollout.is_visible(item, uid=use_uid, early_access=early_access):
+            continue
+        if str(item.get("level") or "").lower() == "beta" \
+                and str(channel or "").lower() != "beta":
+            continue
+        result.append(item)
+    return result
+
 
 
 class ServiceLog:
@@ -447,13 +612,15 @@ class ServiceRuntime:
                 result["error"] = "补丁索引不可用（本轮跳过，ready.json 不变）"
                 return result
 
-            picked = pick_package(packages, version)
-            if picked and str(picked.get("level") or "").lower() == "beta" \
-                    and str(self.channel or "").lower() != "beta":
-                # 测试包只发给 beta 频道用户（release 用户永远看不到）
-                self.log.info("跳过测试更新 %s（当前为 %s 频道）"
-                              % (picked.get("file") or "?", self.channel))
-                picked = None
+            # 灰度 + 频道过滤（与服务/设置页共用同一判定，规格 §7.2）
+            early = self._early_access()
+            visible = visible_packages(packages, early_access=early,
+                                       channel=self.channel)
+            if len(visible) != len(packages):
+                self.log.info("灰度过滤：%d 个包中 %d 个对本机可见（early_access=%s）"
+                              % (len(packages), len(visible), early))
+
+            picked = pick_package(visible, version)
             if not picked:
                 result["ok"] = True
                 self.log.info("索引中已无更高版本（%d 个包，当前 %s，%.1f 秒）"
@@ -483,136 +650,42 @@ class ServiceRuntime:
             return result
 
     def _fetch_index(self) -> Optional[List[Dict[str, Any]]]:
-        """取并严格解析 ``index.xml``。
+        """取并严格解析 ``index.xml``（委托给模块级 :func:`fetch_index_packages`）。
 
         Returns:
             包列表（可能为空）；**失败返回 ``None``**——已记日志，调用方跳过
             本轮且**不改** ``ready.json``（规格 §5.3）。
         """
-        opener = self._download_opener()
-        if opener is None:
-            self.log.warn("没有可用的网络 opener，跳过本轮")
-            return None
-
-        response = None
-        try:
-            import urllib.request
-            request = urllib.request.Request(
-                self.index_url, headers={"User-Agent": _user_agent()})
-            response = opener.open(request, timeout=30.0)
-            raw = response.read(INDEX_MAX_BYTES + 1)
-        except Exception as exc:  # noqa: BLE001 - 网络错误只记录
-            self.log.warn("读取补丁索引失败（本轮跳过）：%r" % (exc,))
-            return None
-        finally:
-            try:
-                if response is not None:
-                    response.close()
-            except Exception:  # noqa: BLE001
-                pass
-
-        if len(raw) > INDEX_MAX_BYTES:
-            self.log.error("补丁索引超过 %d 字节上限，本轮跳过" % INDEX_MAX_BYTES)
-            return None
-        try:
-            packages = parse_index_xml(raw)
-        except LkpIndexError as exc:
-            self.log.error("补丁索引格式错误（本轮跳过，ready.json 保持不变）：%s" % exc)
+        packages, error = fetch_index_packages(
+            opener=self._download_opener(), index_url=self.index_url)
+        if error:
+            self.log.error("%s（本轮跳过，ready.json 保持不变）" % error)
             return None
         self.log.info("补丁索引解析成功（%d 个包）" % len(packages))
         return packages
 
-    def _download(self, package: Dict[str, Any]) -> str:
-        """下载索引条目对应的补丁，**逐块算 sha256 并核对 size**。
+    def _early_access(self) -> bool:
+        """用户是否勾了「当更新发布时立即获取」（规格 §7.3）。"""
+        try:
+            from utils.config import AppConfig
+            return bool(AppConfig().get_early_access())
+        except Exception:  # noqa: BLE001
+            return False
 
-        ``url`` 优先用索引里的属性；为空时按「索引同目录 + file」解析
-        （与 ``tools/build_lkp.py`` 的约定一致）。
+    def _download(self, package: Dict[str, Any]) -> str:
+        """下载索引条目对应的补丁（委托给模块级 :func:`download_package`）。
 
         Returns:
-            本地绝对路径；sha256/size 不符或网络失败 → 删掉临时文件、返回
-            空串（规格 §5.3「不符即弃用并记日志」）。
+            本地绝对路径；sha256/size 不符或网络失败 → 空串（原因已记日志，
+            规格 §5.3「不符即弃用并记日志」）。
         """
-        name = str(package.get("file") or package.get("name") or "")
-        name = os.path.basename(name).replace("\\", "_").replace("/", "_")
-        if not name:
-            self.log.warn("索引条目缺少 file 属性")
-            return ""
-        from urllib.parse import urljoin
-        url = str(package.get("url") or "").strip() or urljoin(self.index_url, name)
-        try:
-            expected_sha = str(package.get("sha256") or "").lower()
-            expected_size = int(package.get("size") or 0)
-        except (TypeError, ValueError):
-            expected_sha, expected_size = "", 0
-
-        folder = self.downloads_dir()
-        try:
-            os.makedirs(folder, exist_ok=True)
-        except Exception as exc:  # noqa: BLE001
-            self.log.error("无法创建下载目录 %s：%r" % (folder, exc))
-            return ""
-        target = os.path.join(folder, name)
-        part = target + ".part"
-
-        opener = self._download_opener()
-        if opener is None:
-            self.log.warn("没有可用的网络 opener，跳过下载")
-            return ""
-
-        response = None
-        written = 0
-        digest = hashlib.sha256()
-        interrupted = False
-        try:
-            import urllib.request
-            request = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
-            response = opener.open(request, timeout=60.0)
-            with open(part, "wb") as handle:
-                while True:
-                    if self.stop_event.is_set():
-                        self.log.warn("下载被服务停止打断：%s" % name)
-                        interrupted = True
-                        break
-                    block = response.read(_CHUNK)
-                    if not block:
-                        break
-                    handle.write(block)
-                    digest.update(block)
-                    written += len(block)
-        except Exception as exc:  # noqa: BLE001 - 网络错误只记录
-            self.log.error("下载 %s 失败：%r" % (name, exc))
-            _remove_quietly(part)
-            return ""
-        finally:
-            try:
-                if response is not None:
-                    response.close()
-            except Exception:  # noqa: BLE001
-                pass
-
-        if interrupted:
-            _remove_quietly(part)
-            return ""
-
-        actual_sha = digest.hexdigest()
-        # 规格 §5.3：sha256 与 size 都要校验，不符即弃用
-        if expected_size and written != expected_size:
-            self.log.warn("%s 的大小与索引不符（索引 %d，实际 %d），弃用"
-                          % (name, expected_size, written))
-            _remove_quietly(part)
-            return ""
-        if expected_sha and actual_sha != expected_sha:
-            self.log.warn("%s 的 sha256 与索引不符（索引 %s…，实际 %s…），弃用"
-                          % (name, expected_sha[:12], actual_sha[:12]))
-            _remove_quietly(part)
-            return ""
-        try:
-            os.replace(part, target)
-        except OSError as exc:
-            self.log.error("下载落盘失败 %s：%r" % (name, exc))
-            _remove_quietly(part)
-            return ""
-        return target
+        path, error = download_package(
+            package, self.downloads_dir(),
+            opener=self._download_opener(), index_url=self.index_url,
+            stop_event=self.stop_event)
+        if error:
+            self.log.warn("%s，弃用" % error)
+        return path
 
     def _download_opener(self):
         """下载用 opener：注入优先，否则按 :mod:`utils.proxy` 配置构造。"""
