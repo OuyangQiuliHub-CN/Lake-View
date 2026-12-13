@@ -43,12 +43,88 @@ MANIFEST_NAME = "manifest.json"
 TABLE_NAME = "lang.json"
 EULA_NAME = "EULA.txt"
 
-BUILTIN_ZH_CN = "zh_CN"
+BUILTIN_ZH_CN = "zh-CN"
 BUILTIN_ZH_CN_NAME = "简体中文"
 
-#: 语言代码：BCP-47 子集，仅 [A-Za-z0-9_-]，长度 2–20（规格 §1 第 3 条）
-CODE_PATTERN = r"^[A-Za-z0-9_-]{2,20}$"
+#: 语言代码：**BCP-47 子集**（规格 v2 §1 第 3 条）。
+#: ``^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$``，总长 2–20；旧的下划线写法
+#: （``zh_CN``）在读取时归一化为连字符形式。
+CODE_PATTERN = r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$"
 _CODE_RE = re.compile(CODE_PATTERN)
+
+#: 只有语言主标签（无区域子标签）时的默认区域（规格 v2 §0 / §1 第 3 条）：
+#: ``en`` → ``en-US``、``zh`` → ``zh-CN``。
+_BARE_LANG_DEFAULTS = {"en": "en-US", "zh": "zh-CN"}
+
+
+def normalize_code(raw: str) -> str:
+    """把任意写法归一化为 BCP-47：``zh_cn``/``ZH-CN`` → ``zh-CN``。
+
+    规则（规格 v2 §0）：下划线转连字符、语言主标签小写、两字母子标签大写、
+    其余子标签首字母大写（script 如 ``Hant``）；裸 ``en``/``zh`` 补默认区域。
+    无法归一化（空 / 非法字符）时返回空串。
+    """
+    text = str(raw or "").strip().replace("_", "-")
+    if not text:
+        return ""
+    parts = [p for p in text.split("-") if p]
+    if not parts:
+        return ""
+    lang = parts[0].lower()
+    if not (lang.isalpha() and 2 <= len(lang) <= 3):
+        return ""
+    subs = []
+    for sub in parts[1:]:
+        if not sub.isalnum():
+            return ""
+        if len(sub) == 2:
+            subs.append(sub.upper())
+        else:
+            subs.append(sub[:1].upper() + sub[1:].lower())
+    if not subs:
+        code = _BARE_LANG_DEFAULTS.get(lang, lang)
+    else:
+        code = "-".join([lang] + subs)
+    return code if len(code) <= 20 else ""
+
+
+def is_valid_code(code: str) -> bool:
+    """code 是否是合法 BCP-47（先归一化，再按总长 2–20 校验）。"""
+    text = str(code or "").strip().replace("_", "-")
+    if not (2 <= len(text) <= 20):
+        return False
+    return bool(_CODE_RE.match(text)) and bool(normalize_code(text))
+
+
+def find_pack_file(folder: str, code: str) -> str:
+    """在目录里按 **大小写不敏感** 的文件名查找 ``<code>.lag``。
+
+    规格 v2：Windows 文件系统大小写不敏感，``EN-us.lag`` 与 ``en-US.lag``
+    视为同一个包。命中返回绝对路径，否则返回空串。
+    """
+    norm = normalize_code(code) or str(code or "").strip()
+    if not norm:
+        return ""
+    exact = os.path.join(folder, norm + LANG_FILE_EXT)
+    try:
+        if os.path.isfile(exact):
+            return exact
+    except OSError:
+        return ""
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return ""
+    want = norm.lower()
+    for fname in names:
+        if not fname.lower().endswith(LANG_FILE_EXT):
+            continue
+        stem = fname[:-len(LANG_FILE_EXT)]
+        if stem.lower() == want or normalize_code(stem).lower() == want:
+            path = os.path.join(folder, fname)
+            if os.path.isfile(path):
+                return path
+    return ""
 
 
 class LangPackError(Exception):
@@ -73,6 +149,10 @@ class LangPackInfo:
     builtin: bool = False
     table: Dict[str, str] = field(default_factory=dict)
     eula: str = ""
+    #: v2 可选字段：最低程序版本（``compat``），仅提示，不阻断安装
+    compat: str = ""
+    #: v2 可选字段：``notification``（Toast 文案覆盖等，见规格 §10）
+    notification: Dict[str, str] = field(default_factory=dict)
 
     @property
     def entry_count(self) -> int:
@@ -131,10 +211,6 @@ def is_builtin_dir(folder: str) -> bool:
     return os.path.abspath(folder) != os.path.abspath(user_langs_dir())
 
 
-def is_valid_code(code: str) -> bool:
-    return bool(code) and bool(_CODE_RE.match(str(code)))
-
-
 # ── 读取（宽松）────────────────────────────────────────────────────
 
 
@@ -189,12 +265,16 @@ def load_eula(path: str) -> str:
 
 
 def load_table_by_code(code: str) -> Dict[str, str]:
-    """按目录优先级取某 code 的译表（第一个非空表命中即返回）。"""
-    if not is_valid_code(code):
+    """按目录优先级取某 code 的译表（第一个非空表命中即返回）。
+
+    文件名匹配**大小写不敏感**，code 先按 BCP-47 归一化（规格 v2 §0）。
+    """
+    norm = normalize_code(code)
+    if not norm:
         return {}
     for folder in lang_dirs():
-        path = os.path.join(folder, code + LANG_FILE_EXT)
-        if os.path.isfile(path):
+        path = find_pack_file(folder, norm)
+        if path:
             table = load_table(path)
             if table:
                 return table
@@ -263,15 +343,15 @@ def validate_pack(path: str) -> LangPackInfo:
                 2, "语言包格式版本 %d 高于本程序支持的 %d，请升级 Lake View"
                 % (raw_version, FORMAT_VERSION_MAX))
 
-        # 第 3 条：code
-        code = manifest.get("code")
-        if not isinstance(code, str) or not code.strip():
+        # 第 3 条：code（BCP-47；旧下划线写法归一化，规格 v2 §0）
+        raw_code = manifest.get("code")
+        if not isinstance(raw_code, str) or not raw_code.strip():
             raise LangPackError(3, "语言代码（code）不能为空")
-        code = code.strip()
-        if not is_valid_code(code):
+        if not is_valid_code(raw_code):
             raise LangPackError(
-                3, "语言代码 %r 只能包含字母、数字、下划线或连字符，长度 2–20"
-                % code)
+                3, "语言代码 %r 不是合法的 BCP-47（形如 zh-CN / en-US），"
+                   "长度 2–20" % raw_code.strip())
+        code = normalize_code(raw_code)
 
         # 第 4 条：name
         name = manifest.get("name")
@@ -313,6 +393,10 @@ def validate_pack(path: str) -> LangPackInfo:
         value = manifest.get(key)
         return value.strip() if isinstance(value, str) else ""
 
+    notification = manifest.get("notification")
+    if not isinstance(notification, dict):
+        notification = {}
+
     return LangPackInfo(
         path=path,
         code=code,
@@ -323,15 +407,18 @@ def validate_pack(path: str) -> LangPackInfo:
         builtin=bool(manifest.get("builtin") is True),
         table=clean,
         eula=eula,
+        # v2 可选字段：不认识的一律忽略（前向兼容，规格 §0 第 2 条）
+        compat=_opt_str("compat"),
+        notification=dict(notification),
     )
 
 
 # ── 扫描 ───────────────────────────────────────────────────────────
 
 
-def _scan_dir(folder: str) -> List[Tuple[str, str, bool, str]]:
-    """扫描一个目录下的 ``*.lag``，返回 ``(code, name, builtin, path)``。"""
-    out: List[Tuple[str, str, bool, str]] = []
+def _scan_dir(folder: str) -> List[dict]:
+    """扫描一个目录下的 ``*.lag``，返回包摘要字典列表（坏包跳过）。"""
+    out: List[dict] = []
     try:
         names = sorted(os.listdir(folder))
     except OSError:
@@ -346,24 +433,32 @@ def _scan_dir(folder: str) -> List[Tuple[str, str, bool, str]]:
         manifest = read_manifest(path)
         if not manifest:
             continue
-        code = manifest.get("code")
-        if not isinstance(code, str) or not is_valid_code(code.strip()):
+        code = normalize_code(manifest.get("code"))
+        if not code:
             continue
         name = manifest.get("name")
         if not isinstance(name, str) or not name.strip():
-            name = code.strip()
-        out.append((code.strip(), name.strip(), builtin, path))
+            name = manifest.get("name_zh")
+        if not isinstance(name, str) or not name.strip():
+            name = code
+        version = manifest.get("version")
+        out.append({
+            "code": code,
+            "name": name.strip(),
+            "builtin": builtin,
+            "version": version.strip() if isinstance(version, str) else "",
+            "path": path,
+        })
     return out
 
 
-def scan_packs() -> List[Tuple[str, str, bool, str]]:
-    """按优先级扫描全部已安装包（同一 code 只保留先命中的那个）。"""
+def scan_packs() -> List[dict]:
+    """按优先级扫描全部已安装包（同一 code 只保留**先命中**的那个）。"""
     seen = set()
-    result: List[Tuple[str, str, bool, str]] = []
+    result: List[dict] = []
     for folder in lang_dirs():
         for item in _scan_dir(folder):
-            code = item[0]
-            key = code.lower()
+            key = item["code"].lower()
             if key in seen:
                 continue
             seen.add(key)
@@ -371,30 +466,46 @@ def scan_packs() -> List[Tuple[str, str, bool, str]]:
     return result
 
 
+def installed_pack_details() -> List[dict]:
+    """已安装包明细：``[{code, name, builtin, version, path}]``。
+
+    与 :func:`installed_languages` 的区别：带上 **manifest.version**
+    （``langpack_sync.check_updates`` 要拿它和远端比对）。
+    """
+    packs = scan_packs()
+    if not any(item["code"].lower() == BUILTIN_ZH_CN.lower() for item in packs):
+        packs.insert(0, {
+            "code": BUILTIN_ZH_CN,
+            "name": BUILTIN_ZH_CN_NAME,
+            "builtin": True,
+            "version": "",
+            "path": find_pack_file(user_langs_dir(), BUILTIN_ZH_CN),
+        })
+    packs.sort(key=lambda item: (item["code"].lower() != BUILTIN_ZH_CN.lower(),
+                                 item["code"].lower()))
+    return packs
+
+
 def installed_languages() -> List[Tuple[str, str, bool]]:
     """已安装语言包列表：``[(code, name, builtin)]``（规格 §7）。
 
+    * code 为 **BCP-47 归一化后**的写法（``zh-CN`` / ``zh-TW`` / ``en-US``）；
     * 简体中文**永远在列表里**（内置兜底，不可卸载）——即使没带
-      ``zh_CN.lag``（源码树常见）；
+      ``zh-CN.lag``（源码树常见）；
     * 用户包覆盖同 code 的内置包时，只出现用户包一行（``builtin=False``）。
     """
-    packs = scan_packs()
-    result: List[Tuple[str, str, bool]] = []
-    for code, name, builtin, _path in packs:
-        result.append((code, name, builtin))
-    if not any(code.lower() == BUILTIN_ZH_CN.lower() for code, _n, _b in result):
-        result.insert(0, (BUILTIN_ZH_CN, BUILTIN_ZH_CN_NAME, True))
-    # 简体中文永远排第一，其余按代码排序（稳定，避免每次打开设置页顺序乱跳）
-    result.sort(key=lambda item: (item[0].lower() != BUILTIN_ZH_CN.lower(),
-                                  item[0].lower()))
-    return result
+    return [(item["code"], item["name"], item["builtin"])
+            for item in installed_pack_details()]
 
 
 def pack_path_for(code: str) -> str:
     """某 code 实际生效的 ``.lag`` 路径；未安装返回空串。"""
-    for item_code, _name, _builtin, path in scan_packs():
-        if item_code.lower() == str(code).lower():
-            return path
+    norm = normalize_code(code)
+    if not norm:
+        return ""
+    for item in scan_packs():
+        if item["code"].lower() == norm.lower():
+            return item["path"]
     return ""
 
 

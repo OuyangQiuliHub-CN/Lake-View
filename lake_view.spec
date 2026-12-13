@@ -158,6 +158,11 @@ a = Analysis(
                  # PyInstaller 静态分析不会收录，必须显式兜底，否则打包后
                  # 繁中/英文界面直接退化成简体（而且不报错，很难发现）。
                  + ['utils.i18n', 'utils.i18n_zh_TW', 'utils.i18n_en']
+                 # 现代通知（语言包安装后询问是否应用）：winrt 是运行时动态
+                 # 加载的 WinRT 绑定，PyInstaller 扫不到，漏了 Toast 全失效。
+                 + ['utils.toast',
+                    'winrt.windows.ui.notifications',
+                    'winrt.windows.data.xml.dom']
                  # 开始页「最近打开」缩略图缓存（开始页懒导入，静态分析可能漏）
                  + ['utils.thumb_cache']
                  # GPU 能力探测（ctypes，禁 import Qt，仅在设置页/主窗口懒导入）
