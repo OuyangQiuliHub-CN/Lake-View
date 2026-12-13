@@ -3,7 +3,7 @@
 
 import os
 
-MAJOR_VERSION = "26H7"
+MAJOR_VERSION = "26H13"
 VERSION = "1.8.1"
 
 
