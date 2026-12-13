@@ -114,7 +114,9 @@ def main() -> int:
         print("✓ Release 已创建:", rel["html_url"])
 
     rel_id = rel["id"]
-    existing = {a["name"] for a in (rel.get("assets") or [])}
+    # 资产名 -> id（用于「替换」：同名资产要先删除再上传，否则 GitHub 返回 422）
+    existing = {a["name"]: a["id"] for a in (rel.get("assets") or [])}
+    replace = os.environ.get("LAKEVIEW_RELEASE_REPLACE", "").lower() in ("1", "true", "yes")
 
     assets = []
     exe = [os.path.join(ROOT, "setup", "release", f)
@@ -138,8 +140,14 @@ def main() -> int:
     for path in assets:
         name = os.path.basename(path)
         if name in existing:
-            print("跳过（已存在）:", name)
-            continue
+            if not replace:
+                print("跳过（已存在）:", name)
+                continue
+            # 替换模式：先删除旧资产（同名资产不能重复上传）
+            st_del, _ = api(op, token, "DELETE",
+                            "https://api.github.com/repos/%s/%s/releases/assets/%d"
+                            % (OWNER, REPO, existing[name]))
+            print("  已删除旧资产 %s (HTTP %s)" % (name, st_del))
         size_mb = os.path.getsize(path) / 1048576.0
         print("上传 %s（%.1f MB）…" % (name, size_mb))
         with open(path, "rb") as fh:
