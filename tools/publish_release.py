@@ -26,8 +26,12 @@ import urllib.request
 
 ROOT = r"D:\Project\Lake View"
 OWNER, REPO = "OuyangQiuliHub-CN", "Lake-View"
-TAG = "v1.7.0"
-TITLE = "Lake View 1.7.0 — 首个正式发布版"
+import sys as _sys
+_sys.path.insert(0, ROOT)
+from utils.version import VERSION as _VERSION  # noqa: E402
+
+TAG = os.environ.get("LAKEVIEW_RELEASE_TAG") or ("v" + _VERSION)
+TITLE = "Lake View %s" % _VERSION
 # 代理从环境变量读，**绝不硬编码**：本机代理是手机热点网关地址
 # （手机热点网关之类），写进公开仓库等于泄露个人内网信息。
 # 用法：LAKEVIEW_PUBLISH_PROXY=http://127.0.0.1:7890 python tools/publish_release.py
@@ -83,7 +87,7 @@ def release_body() -> str:
     changelog = Path(ROOT) / "CHANGELOG.md"
     text = changelog.read_text(encoding="utf-8") if changelog.is_file() else ""
     # 取 1.7.0 段落（到下一个 ## [ 之前）
-    start = text.find("## [1.7.0]")
+    start = text.find("## [%s]" % _VERSION)
     if start < 0:
         return "Lake View 首个正式发布版。"
     end = text.find("\n## [", start + 5)
