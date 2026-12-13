@@ -682,6 +682,31 @@ def copy_changelog_to_dist(tag="M"):
         return 1
 
 
+def build_lkp_package() -> int:
+    """生成 `.lkp` 独立更新包（在安装包生成之后调用）。
+
+    放在 ISCC **之后**：`.lkp` 的载荷是最终安装内容，必须与安装包完全一致；
+    也不必进 install_manifest（否则清单会把自己算进去，形成循环依赖）。
+    失败不阻断整体构建：没有 .lkp 时用户仍可通过安装包/差异更新升级。
+    """
+    script = os.path.join(ROOT, "tools", "build_lkp.py")
+    if not os.path.isfile(script):
+        log("警告：找不到 tools/build_lkp.py，跳过 .lkp 生成")
+        return 1
+    log("生成 .lkp 更新包…")
+    try:
+        result = subprocess.run([sys.executable, script], cwd=ROOT,
+                                capture_output=True, text=True, timeout=600)
+    except Exception as exc:  # noqa: BLE001
+        log("警告：.lkp 生成异常 %r" % (exc,))
+        return 1
+    for line in (result.stdout or "").splitlines():
+        log("  " + line)
+    if result.returncode != 0:
+        log("警告：.lkp 生成失败 (rc=%d)" % result.returncode)
+    return result.returncode
+
+
 def preflight(stage: str) -> int:
     """调用 tools/preflight_check.py，返回其退出码（0=通过）。"""
     script = os.path.join(ROOT, "tools", "preflight_check.py")
@@ -873,6 +898,8 @@ def main():
     if not args.tag and not args.no_installer:
         sub = "test" if args.channel == "test" else "release"
         log(f"安装包:   setup/{sub}/")
+        # `.lkp` 独立更新包（载荷 = 最终安装内容，故在 ISCC 之后）
+        build_lkp_package()
 
 
 if __name__ == "__main__":
