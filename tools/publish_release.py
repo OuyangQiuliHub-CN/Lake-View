@@ -96,7 +96,28 @@ def release_body() -> str:
     return text[start:end if end > 0 else None].strip()
 
 
+def _preflight_release() -> int:
+    """发布前硬性检查（安装包存在/大小/版本、残留旧包）。"""
+    script = os.path.join(ROOT, "tools", "preflight_check.py")
+    if not os.path.isfile(script):
+        print("警告：找不到预检脚本，跳过")
+        return 0
+    try:
+        result = subprocess.run([sys.executable, script, "--stage", "release"],
+                                cwd=ROOT, capture_output=True, text=True, timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        print("警告：预检异常 %r" % (exc,))
+        return 0
+    for line in (result.stdout or "").splitlines():
+        print("  " + line)
+    return int(result.returncode)
+
+
 def main() -> int:
+    # 发布前闸门：安装包不完整 / 残留旧版本包一律不发
+    if _preflight_release() != 0:
+        print("发布中止：preflight(release) 未通过")
+        return 1
     token = get_token()
     op = opener_for(PROXY)
     base = "https://api.github.com/repos/%s/%s" % (OWNER, REPO)

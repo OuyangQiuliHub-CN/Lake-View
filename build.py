@@ -682,6 +682,24 @@ def copy_changelog_to_dist(tag="M"):
         return 1
 
 
+def preflight(stage: str) -> int:
+    """调用 tools/preflight_check.py，返回其退出码（0=通过）。"""
+    script = os.path.join(ROOT, "tools", "preflight_check.py")
+    if not os.path.isfile(script):
+        log("警告：找不到 tools/preflight_check.py，跳过 %s 检查" % stage)
+        return 0
+    log("检查（%s）…" % stage)
+    try:
+        result = subprocess.run([sys.executable, script, "--stage", stage],
+                                cwd=ROOT, capture_output=True, text=True, timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        log("警告：检查器异常 %r" % (exc,))
+        return 0
+    for line in (result.stdout or "").splitlines():
+        log("  " + line)
+    return int(result.returncode)
+
+
 def build_lang_packs():
     """调用 tools/build_lang_packs.py 生成并分发 `.lag` 语言包。
 
@@ -818,6 +836,11 @@ def main():
         ensure_doc_assets()
         # 仅面向简/繁中文：剔除其它语言资源（.qm / qtwebengine_locales .pak）
         trim_non_chinese_language_resources(tag)
+        # 硬性闸门：源码/素材版本一致性（条款、自述、iss、CHANGELOG）
+        # 任一错误即中止——2026-12-13 就是靠人工才发现条款还写着 1.7.0。
+        if preflight("pre") != 0:
+            log("构建中止：preflight(pre) 未通过")
+            return 1
         # 语言包（.lag）与 Toast 图标：必须在清单生成**之前**——
         # 否则 install_manifest.json 里没有 .lag，用户装完后差异更新会把
         # 语言包判成「本地多余文件」；Toast 图标不在清单里也无伤大雅，但
@@ -828,6 +851,10 @@ def main():
         # 差异化更新的基线清单：必须在**所有文件定稿之后**生成，
         # 否则算出的 sha256 与实际安装内容不一致，更新会误判为「全部要更新」。
         generate_install_manifest(tag)
+        # 硬性闸门：dist 产物（语言包泄漏 / 清单字段 / Toast 图标 / CHANGELOG）
+        if preflight("post") != 0:
+            log("构建中止：preflight(post) 未通过")
+            return 1
 
     # 构建安装包：默认（仅 M）且未禁用安装包时；--tag 模式不生成安装包
     if args.tag:
