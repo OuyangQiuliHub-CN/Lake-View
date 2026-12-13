@@ -3,8 +3,10 @@
 # 内部决策记录），已从当前树与**全部历史**清除（filter-branch）。
 .workbuddy/
 
-# 语言包分发物由构建生成（langs/index.json 入库，.lag 不入库）
-langs/*.lag
+# 语言包分发物（.lag）**必须入库**：设置页的「从 GitHub 获取…」直接读
+# raw.githubusercontent.com/.../langs/<file>，不入库用户就下载不到。
+# tools/build_lang_packs.py 用固定时间戳写 ZIP，内容不变则字节不变，
+# 重新构建不会产生无意义 diff。
 
 # ── 构建产物 ────────────────────────────────────────────────────────
 dist/

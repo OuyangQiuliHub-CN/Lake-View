@@ -143,14 +143,22 @@ def _write_lag(code: str, table: dict, out_dir: str) -> str:
     }
     path = os.path.join(out_dir, "%s.lag" % code)
     tmp = path + ".tmp"
+    # ⚠️ **确定性写入**：ZIP 内每个条目的时间戳固定，否则每次构建二进制都不同，
+    #    导致 (a) index.json 的 sha256 每次变、(b) 无法入库做版本比对。
+    _FIXED = (2026, 1, 1, 0, 0, 0)
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        def _put(name: str, text: str) -> None:
+            info = zipfile.ZipInfo(name, date_time=_FIXED)
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            zf.writestr(info, text)
         # ⚠️ UTF-8 无 BOM：带 BOM 时 json.load 会直接抛 JSONDecodeError
-        zf.writestr("manifest.json",
-                    json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
-        zf.writestr("lang.json",
-                    json.dumps({"table": table}, ensure_ascii=False,
-                               indent=1, sort_keys=True) + "\n")
-        zf.writestr("EULA.txt", EULA)
+        _put("manifest.json",
+             json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
+        _put("lang.json",
+             json.dumps({"table": table}, ensure_ascii=False,
+                        indent=1, sort_keys=True) + "\n")
+        _put("EULA.txt", EULA)
     size = os.path.getsize(tmp)
     if size > MAX_BYTES:
         os.remove(tmp)
@@ -186,6 +194,13 @@ def main() -> int:
         _validate(code, table)
         path = _write_lag(code, table, OUT_DIR)
         built.append((code, path, len(table)))
+        # 同时落一份到 langs/：设置页「从 GitHub 获取…」直接读
+        # raw.githubusercontent.com/<owner>/<repo>/main/langs/<file>，
+        # 不入库就下载不到。字节与 build_trash 里那份完全一致（确定性写入）。
+        with open(path, "rb") as fh:
+            blob = fh.read()
+        with open(os.path.join(SRC_DIR, os.path.basename(path)), "wb") as fh:
+            fh.write(blob)
         print("  %-6s %6d 条  %7.1f KB  %s" % (
             code, len(table), os.path.getsize(path) / 1024.0,
             os.path.relpath(path, ROOT)))
