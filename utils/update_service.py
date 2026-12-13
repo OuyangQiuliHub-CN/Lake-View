@@ -383,7 +383,11 @@ def download_package(package: Dict[str, Any], dest_dir: str, *,
     digest = hashlib.sha256()
     try:
         import urllib.request
-        request = urllib.request.Request(url, headers={"User-Agent": _user_agent()})
+        from utils import patch_auth
+        # 私有补丁仓库的资产需要只读 token（patch_auth 内部判断 URL 前缀）
+        headers = {"User-Agent": _user_agent()}
+        headers.update(patch_auth.auth_headers(url))
+        request = urllib.request.Request(url, headers=headers)
         response = net.open(request, timeout=60.0)
         with open(part, "wb") as handle:
             while True:

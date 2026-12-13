@@ -11629,7 +11629,7 @@
    "size": 22600
   },
   "_internal/base_library.zip": {
-   "sha256": "79239424634148ef6308a3354e7c03dea4e037df5b11cde4eca13b3f099ebe71",
+   "sha256": "a7d7d22cd04e50b52eefcf6e5c82ad5ff5aa97a1e3313af6c67557ffb5720543",
    "size": 1394319
   },
   "_internal/error_icon.png": {
@@ -11777,8 +11777,8 @@
    "size": 13376
   },
   "view.exe": {
-   "sha256": "f182733d27e915006e4ea2a8181ede575549bff005991aeae6921f294c8edd75",
-   "size": 5501321
+   "sha256": "31409fdedfd0902469fbbe974144fb9473c8b322f55784319bf417aa0d8e6f44",
+   "size": 5503958
   }
  },
  "version": "1.8.2"

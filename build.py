@@ -699,6 +699,24 @@ def copy_changelog_to_dist(tag="M"):
         return 1
 
 
+def inject_patch_token() -> None:
+    """把只读补丁仓库 token 写入 ``utils/_patch_token.py``（供打包）。
+
+    凭证**只来自环境变量** ``LAKEVIEW_PATCH_TOKEN``，该文件已列入 .gitignore，
+    主仓库源码里永远不会出现它。未设置时写入空串（客户端遇到私有 URL 会给出
+    「需要配置补丁仓库令牌」而不是神秘 404）。
+    """
+    token = os.environ.get("LAKEVIEW_PATCH_TOKEN", "").strip()
+    path = os.path.join(ROOT, "utils", "_patch_token.py")
+    try:
+        with io.open(path, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write('"""构建注入的只读补丁仓库 token（勿提交）。"""\n\n')
+            fh.write('TOKEN = "%s"\n' % token.replace('"', ""))
+        log("补丁 token 已注入：%s" % ("有" if token else "无（私有补丁将不可下载）"))
+    except Exception as exc:  # noqa: BLE001
+        log("警告：注入补丁 token 失败 %r" % (exc,))
+
+
 def save_baseline_manifest(tag="M") -> int:
     """把本次构建的清单留存为**下次出包**的基线。
 
@@ -913,6 +931,8 @@ def main():
         if preflight("pre") != 0:
             log("构建中止：preflight(pre) 未通过")
             return 1
+        # 补丁仓库 token（写入 utils/_patch_token.py，随包分发；不提交）
+        inject_patch_token()
         # 语言包（.lag）与 Toast 图标：必须在清单生成**之前**——
         # 否则 install_manifest.json 里没有 .lag，用户装完后差异更新会把
         # 语言包判成「本地多余文件」；Toast 图标不在清单里也无伤大雅，但

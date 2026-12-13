@@ -91,3 +91,5 @@ nul
 
 # 图像生成产物（AI 生成图，不入库）
 generated-images/
+# 构建注入的只读补丁仓库 token（绝不入库）
+utils/_patch_token.py
