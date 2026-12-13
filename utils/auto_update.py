@@ -17,13 +17,13 @@
 
 * :data:`CHANNEL_RELEASE`（正式通道）
   - 只认**正式版**：GitHub API 上 ``prerelease == false`` 的 release。
-  - 请求 ``https://api.github.com/repos/OuyangQiuliHub/Lake-View/releases/latest``
+  - 请求 ``https://api.github.com/repos/OuyangQiuliHub-CN/Lake-View/releases/latest``
     （该端点本身只返回最新的非预发布、非草稿 release）。
   - tag 形如 ``v1.7.0``（允许省略 ``v``，即 ``1.7.0``）。
 
 * :data:`CHANNEL_BETA`（测试通道）
   - 只认**预发布版**：``prerelease == true`` 的 release。
-  - 请求 ``https://api.github.com/repos/OuyangQiuliHub/Lake-View/releases``
+  - 请求 ``https://api.github.com/repos/OuyangQiuliHub-CN/Lake-View/releases``
     列表端点，取其中**第一个** ``prerelease == true``（且非草稿）的条目
     ——GitHub 按发布时间倒序返回，第一个即为最新预发布版。
   - tag 形如 ``v1.7.0-beta.1`` / ``v1.7.0-beta.2``（允许省略 ``v``）。
@@ -109,7 +109,7 @@ CHANNEL_BETA = "beta"
 #: 全部合法通道
 CHANNELS = (CHANNEL_RELEASE, CHANNEL_BETA)
 
-REPO_OWNER = "OuyangQiuliHub"
+REPO_OWNER = "OuyangQiuliHub-CN"
 REPO_NAME = "Lake-View"
 
 #: Releases 列表端点（Beta 通道用）

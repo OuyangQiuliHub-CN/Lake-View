@@ -160,7 +160,7 @@ RELEASE_170 = {
     "name": "Lake View 1.7.0",
     "draft": False,
     "prerelease": False,
-    "html_url": "https://github.com/OuyangQiuliHub/Lake-View/releases/tag/v1.7.0",
+    "html_url": "https://github.com/OuyangQiuliHub-CN/Lake-View/releases/tag/v1.7.0",
     "body": "## 1.7.0\n首个正式发布版。",
     "published_at": "2026-12-12T10:00:00Z",
     "assets": [
@@ -187,7 +187,7 @@ RELEASE_180 = {
     "name": "Lake View 1.8.0",
     "draft": False,
     "prerelease": False,
-    "html_url": "https://github.com/OuyangQiuliHub/Lake-View/releases/tag/v1.8.0",
+    "html_url": "https://github.com/OuyangQiuliHub-CN/Lake-View/releases/tag/v1.8.0",
     "body": "## 1.8.0\n更新内容。",
     "published_at": "2027-01-05T10:00:00Z",
     "assets": [
@@ -204,7 +204,7 @@ BETA_170_B1 = {
     "name": "Lake View 1.7.0-beta.1",
     "draft": False,
     "prerelease": True,
-    "html_url": "https://github.com/OuyangQiuliHub/Lake-View/releases/tag/v1.7.0-beta.1",
+    "html_url": "https://github.com/OuyangQiuliHub-CN/Lake-View/releases/tag/v1.7.0-beta.1",
     "body": "1.7.0 的第一个测试版",
     "published_at": "2026-12-20T10:00:00Z",
     "assets": [
@@ -221,7 +221,7 @@ BETA_170_B2 = {
     "name": "Lake View 1.7.0-beta.2",
     "draft": False,
     "prerelease": True,
-    "html_url": "https://github.com/OuyangQiuliHub/Lake-View/releases/tag/v1.7.0-beta.2",
+    "html_url": "https://github.com/OuyangQiuliHub-CN/Lake-View/releases/tag/v1.7.0-beta.2",
     "body": "1.7.0 的第二个测试版",
     "published_at": "2026-12-25T10:00:00Z",
     "assets": [
@@ -239,7 +239,7 @@ BETA_180_B1 = {
     "name": "Lake View 1.8.0-beta.1",
     "draft": False,
     "prerelease": True,
-    "html_url": "https://github.com/OuyangQiuliHub/Lake-View/releases/tag/v1.8.0-beta.1",
+    "html_url": "https://github.com/OuyangQiuliHub-CN/Lake-View/releases/tag/v1.8.0-beta.1",
     "body": "1.8.0 的第一个测试版",
     "published_at": "2027-01-01T10:00:00Z",
     "assets": [

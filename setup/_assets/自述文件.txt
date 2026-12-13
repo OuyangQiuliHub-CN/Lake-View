@@ -76,9 +76,9 @@ Markdown、纯文本、网页与常见图片格式都可以直接打开。
 
 本软件以 GNU Affero General Public License v3 or later（AGPL-3.0-or-later）发布。
 完整条款见安装目录下的 LICENSE 文件，第三方组件许可见 THIRD-PARTY-NOTICES.md。
-源代码地址：https://github.com/OuyangQiuliHub/Lake-View
+源代码地址：https://github.com/OuyangQiuliHub-CN/Lake-View
 
 反馈与联系
 
 邮箱：ouyang_developer2018@outlook.com
-项目主页：https://github.com/OuyangQiuliHub/Lake-View
+项目主页：https://github.com/OuyangQiuliHub-CN/Lake-View

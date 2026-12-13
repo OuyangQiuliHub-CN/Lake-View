@@ -97,7 +97,7 @@
 
 ## 📥 安装
 
-从 [Releases](https://github.com/OuyangQiuliHub/Lake-View/releases) 下载：
+从 [Releases](https://github.com/OuyangQiuliHub-CN/Lake-View/releases) 下载：
 
 - **Release** —— `Lake View_<版本>_<构建日>.exe`（正式版）
 - **Beta** —— 安装包文件名带 `-Beta` 后缀（测试版，含新功能，可能有未知问题）
@@ -110,7 +110,7 @@
 ## 🛠 从源码构建
 
 ```bash
-git clone https://github.com/OuyangQiuliHub/Lake-View.git
+git clone https://github.com/OuyangQiuliHub-CN/Lake-View.git
 cd Lake-View
 
 python -m venv venv
