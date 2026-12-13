@@ -1722,9 +1722,44 @@ class LakeViewViewer(QMainWindow):
 
         由 IPC 服务端在主线程中调用（QLocalServer 信号 → 主线程槽 → 本方法），
         因此可以安全地进行 Qt 界面操作。
+
+        ``.lag`` 语言包**不是文档**：走扩展包安装器，绝不进标签页/最近文件。
+        （规格 §4：已有实例在跑时双击 .lag，必须弹安装器而不是静默退出。）
         """
+        if str(file_path or "").lower().endswith(".lag"):
+            self.open_lang_pack(file_path)
+            return
         self.open_file(file_path)
         self._activate_window()
+
+    def open_lang_pack(self, file_path) -> bool:
+        """打开语言包安装器（``.lag`` 双击 / 单实例转发）。
+
+        Returns:
+            bool: 对话框是否成功弹出（文件不存在时返回 False）。
+        """
+        if not file_path or not os.path.exists(file_path):
+            self._close_startup_splash()
+            QMessageBox.warning(
+                self, "找不到语言包文件",
+                "无法找到语言包文件: %s" % file_path)
+            return False
+        try:
+            from gui.lang_pack_install import LangPackInstallerDialog
+        except ImportError:  # pragma: no cover - 裁剪环境兜底
+            from lang_pack_install import LangPackInstallerDialog  # type: ignore
+        # 启动画面可能还挂在屏幕上：先收掉，避免模态框被它遮住
+        try:
+            self._close_startup_splash()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self._activate_window()
+        except Exception:  # noqa: BLE001
+            pass
+        dialog = LangPackInstallerDialog(self, file_path)
+        dialog.exec()
+        return True
     
     def _activate_window(self, flash=False):
         """把主窗口提到前台：取消最小化、置顶并请求激活。
@@ -4626,6 +4661,60 @@ def _start_instance_server(viewer) -> bool:
     except Exception as e:
         print(f"启动单实例IPC服务端失败: {e}")
         return False
+
+
+def run_lang_pack_installer(path: str) -> bool:
+    """**没有**已运行实例时：直接弹扩展包安装器（``--install-lang <path>``）。
+
+    与 :func:`run_viewer` 的区别：不创建主窗口、不启动缩略图服务、不申请
+    DWM 材质——双击 ``.lag`` 只要一个安装器。规格 §4 要求此处必须能独立
+    弹框（不能因为"不是文档"就静默退出）。
+
+    Returns:
+        bool: 安装器是否成功显示。
+    """
+    from gui.lang_pack_install import LangPackInstallerDialog
+
+    app = QApplication.instance()
+    created = False
+    if app is None:
+        try:
+            set_high_dpi()
+        except Exception:  # noqa: BLE001
+            pass
+        app = QApplication(sys.argv)
+        created = True
+    try:
+        from gui.app_style import apply_global_style
+    except ImportError:  # pragma: no cover - 裁剪环境兜底
+        apply_global_style = None
+    if apply_global_style is not None:
+        try:
+            apply_global_style(app)
+        except Exception as exc:  # noqa: BLE001 - 样式失败不阻塞
+            print("应用全局样式失败（保留原生风格）: %r" % (exc,))
+    try:
+        from utils.config import AppConfig
+        from utils.i18n import set_language
+        set_language(AppConfig().get_ui_language())
+    except Exception as exc:  # noqa: BLE001
+        print("应用界面语言失败: %r" % (exc,))
+
+    ok = True
+    try:
+        dialog = LangPackInstallerDialog(None, path)
+        dialog.exec()
+    except Exception as exc:  # noqa: BLE001
+        print("打开语言包安装器失败: %r" % (exc,))
+        QMessageBox.critical(None, "无法打开语言包",
+                            "打开语言包安装器失败：\n%r" % (exc,))
+        ok = False
+    if created:
+        try:
+            app.quit()
+        except Exception:  # noqa: BLE001
+            pass
+    return ok
 
 
 def _is_dark_mode():

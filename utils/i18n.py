@@ -21,6 +21,16 @@
 翻译是就地替换控件文本。若允许运行时来回切，必须先把每段原文缓存回控件
 （繁中 → 英文时，``tr()`` 拿到的是繁中，查不到表就 fallback 成繁中，越切越乱）。
 重启是最可靠的做法，代价只是一次启动时间。
+
+## 语言包从哪来（`.lag` 扩展包）
+
+自 v1 起译表来自 **`.lag` 扩展包**（ZIP，内含 `manifest.json` + `lang.json`），
+规格见 ``docs/语言包格式.md``；校验 / 扫描 / 安装 / 卸载统一住在
+:mod:`utils.lang_pack`。本模块只负责「按 code 取表 + 查表」：
+
+* 目录优先级：``~/.lake_view/langs`` → ``_internal/langs`` → ``langs``；
+* 兼容期兜底：``langs/*.json``（旧格式，只读）→ 内置 ``.py`` 表；
+* ``zh_CN`` 是源语言，表恒为空（:func:`is_default_language` 直接短路）。
 """
 from __future__ import annotations
 
@@ -30,7 +40,8 @@ LANG_ZH_CN = "zh_CN"
 LANG_ZH_TW = "zh_TW"
 LANG_EN = "en"
 
-#: 支持的语言及其显示名（显示名本身不翻译，方便在任意当前语言下认出）
+#: **兼容保留**的静态语言表（历史上是下拉框数据源）。
+#: 现在语言列表以 :func:`installed_languages`（扫描 `.lag`）为准，见规格 §7。
 LANGUAGES = (
     (LANG_ZH_CN, "简体中文"),
     (LANG_ZH_TW, "繁體中文"),
@@ -38,36 +49,39 @@ LANGUAGES = (
 )
 LANGUAGE_CODES = tuple(code for code, _ in LANGUAGES)
 
+#: 内置 `.py` 兜底表：打包漏带 `.lag` / 译表被清空时至少还能显示译文
+_PY_FALLBACK = {
+    LANG_ZH_TW: "utils.i18n_zh_TW",
+    LANG_EN: "utils.i18n_en",
+}
+
 _current = LANG_ZH_CN
 _tables: Dict[str, Dict[str, str]] = {}
 
 
 def _lang_dirs() -> list:
-    """语言包目录查找顺序（先命中先用，全部不存在才退内置表）。
+    """语言包目录查找顺序（先命中先用）。
 
-    ① ``~/.lake_view/langs`` —— 用户自定义，优先级最高：想改某个译法
-       不必等发版，放一个同名 JSON 覆盖即可；
+    ① ``~/.lake_view/langs`` —— 用户安装的语言包，优先级最高（可覆盖内置译法）；
     ② 安装目录 ``_internal/langs`` / ``langs``（PyInstaller onedir/onefile）；
     ③ 源码树 ``langs/``（开发期）。
+
+    目录规则住在 ``utils/lang_pack``（校验/安装/扫描同一来源），这里只转发。
     """
-    import os as _os
-    import sys as _sys
-    dirs = [_os.path.join(_os.path.expanduser("~"), ".lake_view", "langs")]
-    if getattr(_sys, "frozen", False):
-        exe_dir = _os.path.dirname(_sys.executable)
-        dirs.append(_os.path.join(exe_dir, "_internal", "langs"))
-        dirs.append(_os.path.join(exe_dir, "langs"))
-        meipass = getattr(_sys, "_MEIPASS", "")
-        if meipass:
-            dirs.append(_os.path.join(meipass, "langs"))
-    else:
-        root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
-        dirs.append(_os.path.join(root, "langs"))
-    return dirs
+    try:
+        from utils.lang_pack import lang_dirs
+        return list(lang_dirs())
+    except Exception:  # noqa: BLE001 - 极早期导入失败也要能退到空表
+        import os as _os
+        return [_os.path.join(_os.path.expanduser("~"), ".lake_view", "langs")]
 
 
 def _load_json_pack(code: str) -> Dict[str, str]:
-    """读 ``langs/<code>.json``；坏文件/缺字段一律返回空表（不抛异常）。"""
+    """兼容期兜底：读裸 ``langs/<code>.json``（无 manifest 的旧格式）。
+
+    规格 §2 第 4 条：旧 JSON **只读兜底、不再提供导入**。坏文件一律返回
+    空表（不抛异常）。
+    """
     import json as _json
     import os as _os
     for folder in _lang_dirs():
@@ -75,7 +89,8 @@ def _load_json_pack(code: str) -> Dict[str, str]:
         try:
             if not _os.path.isfile(path):
                 continue
-            data = _json.load(open(path, "r", encoding="utf-8"))
+            with open(path, "r", encoding="utf-8-sig") as fh:
+                data = _json.load(fh)
             table = data.get("table") if isinstance(data, dict) else None
             if isinstance(table, dict) and table:
                 return {str(k): str(v) for k, v in table.items()}
@@ -84,24 +99,59 @@ def _load_json_pack(code: str) -> Dict[str, str]:
     return {}
 
 
-def _load_tables() -> Dict[str, Dict[str, str]]:
-    """惰性加载翻译表：**外置 JSON 语言包优先**，缺失时退回内置 .py 表。
+def _load_lag_table(code: str) -> Dict[str, str]:
+    """读已安装的 ``<code>.lag``（ZIP 内 ``lang.json``）；坏包返回空表。"""
+    try:
+        from utils.lang_pack import load_table_by_code
+        return load_table_by_code(code)
+    except Exception:  # noqa: BLE001 - 任何异常都退化为原文
+        return {}
 
-    这样程序发布后仍可热修译法（用户放 JSON 到 ~/.lake_view/langs），
-    同时保证打包漏带 langs/ 时界面至少不会变成乱码或空白。
+
+def installed_languages() -> list:
+    """已安装语言包：``[(code, name, builtin)]``（规格 §7）。
+
+    数据源是两个目录里的 ``*.lag``（读 manifest.json）；简体中文永远在列表里
+    （内置、不可卸载、表可为空）。
+    """
+    try:
+        from utils.lang_pack import installed_languages as _installed
+        return list(_installed())
+    except Exception:  # noqa: BLE001 - 扫描失败退回内置三种
+        return [(code, name, code == LANG_ZH_CN) for code, name in LANGUAGES]
+
+
+def installed_codes() -> list:
+    """已安装语言包的语言代码（保持列表顺序）。"""
+    return [code for code, _name, _builtin in installed_languages()]
+
+
+def _load_tables() -> Dict[str, Dict[str, str]]:
+    """惰性加载翻译表：**外置 `.lag` 优先**，其次旧 JSON，最后内置 .py 表。
+
+    优先级与规格 §2 一致；三级兜底保证打包漏带语言包时界面至少不会变空白：
+    ``.lag``（安装物） → ``langs/*.json``（旧格式只读兜底） → ``.py`` 表。
     """
     global _tables
     if _tables:
         return _tables
     tables: Dict[str, Dict[str, str]] = {}
-    builtin = {LANG_ZH_TW: ("utils.i18n_zh_TW", "tw"),
-               LANG_EN: ("utils.i18n_en", "en")}
+    codes = [code for code in installed_codes()]
+    # 内置 .py 兜底：即使两个目录都没有对应语言包，也把这两种表的 code 纳入
     for code in (LANG_ZH_TW, LANG_EN):
-        table = _load_json_pack(code)
+        if code not in codes:
+            codes.append(code)
+    for code in codes:
+        if code == LANG_ZH_CN:
+            # 源语言：原文即译文，表恒为空（is_default_language 短路）
+            tables[code] = {}
+            continue
+        table = _load_lag_table(code)
         if not table:
-            mod_name, _ = builtin[code]
+            table = _load_json_pack(code)
+        if not table and code in _PY_FALLBACK:
             try:
-                mod = __import__(mod_name, fromlist=["TABLE"])
+                mod = __import__(_PY_FALLBACK[code], fromlist=["TABLE"])
                 table = dict(getattr(mod, "TABLE", {}) or {})
             except Exception:  # noqa: BLE001 - 退化为原文
                 table = {}
@@ -110,12 +160,24 @@ def _load_tables() -> Dict[str, Dict[str, str]]:
     return _tables
 
 
+def reload_tables() -> None:
+    """清空译表缓存（安装 / 卸载语言包后调用，让同进程也能看到新包）。"""
+    global _tables
+    _tables = {}
+
+
 def set_language(code: str) -> None:
-    """设置当前语言（未知值一律回退简体中文）。"""
+    """设置当前语言（未安装的 code 一律回退简体中文）。"""
     global _current
-    _current = str(code or LANG_ZH_CN)
-    if _current not in LANGUAGE_CODES:
-        _current = LANG_ZH_CN
+    code = str(code or LANG_ZH_CN).strip()
+    if code == LANG_ZH_CN:
+        _current = code
+        return
+    try:
+        codes = set(installed_codes())
+    except Exception:  # noqa: BLE001 - 扫描失败按历史静态表判定
+        codes = set(LANGUAGE_CODES)
+    _current = code if code in codes else LANG_ZH_CN
 
 
 def get_language() -> str:
@@ -145,8 +207,8 @@ def table_size(code: str) -> int:
 
 
 def coverage() -> Dict[str, int]:
-    """各语言词条数，键为语言代码。"""
-    return {code: table_size(code) for code in LANGUAGE_CODES}
+    """各已安装语言的词条数，键为语言代码。"""
+    return {code: table_size(code) for code in installed_codes()}
 
 
 def translate_widget_tree(root: Any) -> int:

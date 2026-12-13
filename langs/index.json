@@ -1,0 +1,41 @@
+{
+ "index_version": 1,
+ "packs": [
+  {
+   "builtin": true,
+   "code": "zh-CN",
+   "file": "zh-CN.lag",
+   "name": "简体中文",
+   "sha256": "a690a9fc1f7779ec4e4b3e1fd6daa9162ea28e25b43954f1daaab522f597d870",
+   "size": 867,
+   "version": "1.0"
+  },
+  {
+   "builtin": false,
+   "code": "zh-TW",
+   "file": "zh-TW.lag",
+   "name": "繁體中文",
+   "sha256": "9b05c31e3d491ffeb901adc31e2826eeb5bb69eb6fc839e5cdc6cd1ba4bba0bb",
+   "size": 6485,
+   "version": "1.0"
+  },
+  {
+   "builtin": false,
+   "code": "en-US",
+   "file": "en-US.lag",
+   "name": "English (US)",
+   "sha256": "a6431f758725df0972402a3f43853bbd44c8d0d147ac2835996cc1e3edc9b26f",
+   "size": 8428,
+   "version": "1.0"
+  },
+  {
+   "builtin": false,
+   "code": "en-GB",
+   "file": "en-GB.lag",
+   "name": "English (UK)",
+   "sha256": "73a294c781664fec260f2b084f1e355f94f517f3b0f2114b0ffa2b6051121fc8",
+   "size": 8427,
+   "version": "1.0"
+  }
+ ]
+}

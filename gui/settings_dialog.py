@@ -18,14 +18,17 @@ import sys
 from typing import Dict, Optional
 
 from gui._qt_compat import (
+    QAbstractItemView,
     QApplication,
     QCheckBox,
     QColor,
     QComboBox,
     QDialog,
     QDialogButtonBox,
+    QFileDialog,
     QGroupBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QThread,
@@ -33,6 +36,8 @@ from gui._qt_compat import (
     QPalette,
     QPushButton,
     QScrollArea,
+    QTableWidget,
+    QTableWidgetItem,
     QTabWidget,
     QTimer,
     QVBoxLayout,
@@ -77,6 +82,36 @@ try:
     _PAL_BASE = QPalette.ColorRole.Base
 except AttributeError:  # pragma: no cover - PyQt5 兜底
     _PAL_BASE = QPalette.Base
+
+# ── Qt5 / Qt6 枚举差异（语言包表格用）──────────────────────────────
+try:  # Qt6
+    _SEL_ROWS = QAbstractItemView.SelectionBehavior.SelectRows
+    _SEL_SINGLE = QAbstractItemView.SelectionMode.SingleSelection
+    _NO_EDIT = QAbstractItemView.EditTrigger.NoEditTriggers
+    _HV_STRETCH = QHeaderView.ResizeMode.Stretch
+    _HV_CONTENTS = QHeaderView.ResizeMode.ResizeToContents
+    _USER_ROLE = Qt.ItemDataRole.UserRole
+    _ALIGN_CENTER = Qt.AlignmentFlag.AlignCenter
+except AttributeError:  # pragma: no cover - PyQt5 兜底
+    _SEL_ROWS = QAbstractItemView.SelectRows
+    _SEL_SINGLE = QAbstractItemView.SingleSelection
+    _NO_EDIT = QAbstractItemView.NoEditTriggers
+    _HV_STRETCH = QHeaderView.Stretch
+    _HV_CONTENTS = QHeaderView.ResizeToContents
+    _USER_ROLE = Qt.UserRole
+    _ALIGN_CENTER = Qt.AlignCenter
+
+#: 语言包表格的单元格只读标志（Qt6 / Qt5 的 ItemFlag 嵌套位置不同）
+try:
+    _READONLY_FLAG = Qt.ItemFlag.ItemIsEditable
+except AttributeError:  # pragma: no cover - PyQt5
+    _READONLY_FLAG = Qt.ItemIsEditable
+
+#: QDialog.Accepted（两套绑定都是 1，但用枚举更清晰）
+try:
+    _DLG_ACCEPTED = QDialog.DialogCode.Accepted
+except AttributeError:  # pragma: no cover - PyQt5
+    _DLG_ACCEPTED = QDialog.Accepted
 
 # 设置对话框的局部样式表：去掉 Windows 默认 QGroupBox 的灰色边框与凹陷底色，
 # 只留标题文字；同时让分组标题与内容对齐更紧凑。
@@ -327,24 +362,48 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.save_recent_check)
         layout.addWidget(self.image_folder_check)
 
-        # 界面语言：简中 / 繁中 / English。切换后需重启——翻译是就地替换控件
-        # 文本，运行中来回切无法可靠还原原文（详见 utils/i18n.py 模块注释）。
+        # ── 语言包管理（规格 §6）──────────────────────────────
+        # 原「界面语言」下拉改为**语言包列表**：数据源是扫描两个目录得到的
+        # `.lag`（+ 永远存在的内置简体中文）。点行即选中该语言，点「卸载」删
+        # 用户包；「应用/确定」时才把所选语言写进 config（切换仍需重启）。
+        lang_title = QLabel("语言包", page)
+        lang_title.setObjectName("sectionTitle")
+        lang_title.setStyleSheet(
+            "color: #4a4a4f; font-weight: 600; padding: 2px 0 4px 0;")
+        layout.addWidget(lang_title)
+
+        self._pending_language = str(self.config.get_ui_language() or "zh_CN")
+        self._lang_rows: Dict[str, Dict[str, object]] = {}
+        self._lang_filling = False
+        self.lang_table = QTableWidget(0, 4, page)
+        self.lang_table.setHorizontalHeaderLabels(["名称", "代码", "类型", "操作"])
+        self.lang_table.verticalHeader().setVisible(False)
+        self.lang_table.setSelectionBehavior(_SEL_ROWS)
+        self.lang_table.setSelectionMode(_SEL_SINGLE)
+        self.lang_table.setEditTriggers(_NO_EDIT)
+        self.lang_table.setShowGrid(False)
+        self.lang_table.setAlternatingRowColors(False)
+        header = self.lang_table.horizontalHeader()
+        header.setSectionResizeMode(0, _HV_STRETCH)
+        for _col in (1, 2, 3):
+            header.setSectionResizeMode(_col, _HV_CONTENTS)
+        self.lang_table.setMinimumHeight(132)
+        self.lang_table.setMaximumHeight(160)
+        self.lang_table.currentCellChanged.connect(
+            self._on_lang_current_cell_changed)
+        layout.addWidget(self.lang_table)
+
         lang_row = QHBoxLayout()
-        lang_row.setContentsMargins(0, 6, 0, 0)
+        lang_row.setContentsMargins(0, 2, 0, 0)
         lang_row.setSpacing(8)
-        lang_row.addWidget(QLabel("界面语言：", page))
-        self.ui_language_combo = QComboBox(page)
-        try:
-            from utils.i18n import LANGUAGES
-            for code, name in LANGUAGES:
-                self.ui_language_combo.addItem(name, code)
-        except Exception:  # noqa: BLE001 - 表缺失时至少给简中
-            self.ui_language_combo.addItem("简体中文", "zh_CN")
-        idx = self.ui_language_combo.findData(self.config.get_ui_language())
-        self.ui_language_combo.setCurrentIndex(idx if idx >= 0 else 0)
-        lang_row.addWidget(self.ui_language_combo, 1)
-        lang_row.addStretch(1)
+        self.import_lang_button = QPushButton("导入语言包…", page)
+        self.import_lang_button.clicked.connect(self._import_language_pack)
+        lang_row.addWidget(self.import_lang_button)
+        self.current_lang_label = QLabel("当前语言：简体中文", page)
+        lang_row.addWidget(self.current_lang_label, 1)
         layout.addLayout(lang_row)
+
+        self._refresh_language_packs()
 
         lang_note = QLabel("切换界面语言后需重启程序生效。", page)
         lang_note.setWordWrap(True)
@@ -366,6 +425,167 @@ class SettingsDialog(QDialog):
         # 不加 stretch：页面高度由内容决定（加了会撑高对话框，底部留一大块
         # 空白——Acrylic 生效时那块会整片透出桌面，很突兀）
         return page
+
+    # ── 语言包管理 ────────────────────────────────────────────
+
+    def _lang_names(self) -> Dict[str, str]:
+        """code → 显示名（供「当前语言：X」文案）。"""
+        return {code: name for code, name, _builtin in self._lang_list()}
+
+    @staticmethod
+    def _lang_list():
+        try:
+            from utils.i18n import installed_languages
+            return installed_languages()
+        except Exception:  # noqa: BLE001 - 扫描失败至少给内置简中
+            return [("zh_CN", "简体中文", True)]
+
+    def _refresh_language_packs(self, select_code: str = "") -> None:
+        """重建语言包表格（内置包无「卸载」按钮，用户包可卸载）。
+
+        Args:
+            select_code: 需要高亮的语言代码；空串时沿用当前待应用语言。
+        """
+        langs = self._lang_list()
+        codes = [code for code, _n, _b in langs]
+        target = select_code or self._pending_language
+        if target not in codes:
+            target = "zh_CN" if "zh_CN" in codes else (codes[0] if codes else "")
+
+        self._lang_filling = True
+        try:
+            self._lang_rows = {}
+            self.lang_table.setRowCount(len(langs))
+            for row, (code, name, builtin) in enumerate(langs):
+                name_item = QTableWidgetItem(name)
+                name_item.setData(_USER_ROLE, code)
+                code_item = QTableWidgetItem(code)
+                type_item = QTableWidgetItem("内置" if builtin else "用户")
+                for item in (name_item, code_item, type_item):
+                    item.setFlags(item.flags() & ~_READONLY_FLAG)
+                self.lang_table.setItem(row, 0, name_item)
+                self.lang_table.setItem(row, 1, code_item)
+                self.lang_table.setItem(row, 2, type_item)
+                self.lang_table.setCellWidget(
+                    row, 3, self._make_lang_action_cell(code, name, builtin))
+                self._lang_rows[code] = {
+                    "name": name, "builtin": builtin, "row": row}
+
+            row_to_select = codes.index(target) if target in codes else 0
+            if self.lang_table.rowCount():
+                self.lang_table.setCurrentCell(row_to_select, 0)
+                self.lang_table.selectRow(row_to_select)
+        finally:
+            self._lang_filling = False
+        self._pending_language = target or "zh_CN"
+        self._update_current_language_label()
+
+    def _make_lang_action_cell(self, code: str, name: str,
+                               builtin: bool) -> QWidget:
+        """「操作」列：内置 → 不可卸载；用户 → 卸载按钮。"""
+        cell = QWidget(self.lang_table)
+        cell_layout = QHBoxLayout(cell)
+        cell_layout.setContentsMargins(2, 0, 2, 0)
+        button = QPushButton("不可卸载" if builtin else "卸载", cell)
+        button.setEnabled(not builtin)  # 内置包永不可卸载（规格 L05）
+        if not builtin:
+            button.clicked.connect(
+                lambda *_a, c=code, n=name: self._uninstall_language(c, n))
+        cell_layout.addWidget(button)
+        return cell
+
+    def _update_current_language_label(self) -> None:
+        names = self._lang_names()
+        code = self._pending_language or "zh_CN"
+        self.current_lang_label.setText(
+            "当前语言：%s" % names.get(code, code))
+
+    def _on_lang_current_cell_changed(self, row: int, column: int,
+                                      _prev_row: int, _prev_col: int) -> None:
+        """点行即设为待应用语言；点「操作」列（卸载按钮）不改变选择。"""
+        if self._lang_filling or row < 0 or column not in (0, 1, 2):
+            return
+        item = self.lang_table.item(row, 1)
+        if item is None:
+            return
+        code = item.text()
+        if code == self._pending_language:
+            return
+        self._pending_language = code
+        self._update_current_language_label()
+        self._on_setting_changed()
+
+    def _import_language_pack(self) -> None:
+        """「导入语言包…」→ 选择 `.lag` → 打开安装器 → 成功后刷新列表。"""
+        try:
+            from gui.lang_pack_install import LangPackInstallerDialog
+        except Exception as exc:  # noqa: BLE001 - 组件缺失时明确报错
+            QMessageBox.warning(self, "无法导入", "语言包安装器不可用：%r" % (exc,))
+            return
+        path, _selected = QFileDialog.getOpenFileName(
+            self, "导入语言包", "",
+            "Lake View 语言包 (*.lag);;所有文件 (*)")
+        if not path:
+            return
+        dialog = LangPackInstallerDialog(self, path)
+        try:
+            dialog.exec()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "无法导入", "打开安装器失败：%r" % (exc,))
+            return
+        info = getattr(dialog, "_info", None)
+        # 安装器只有安装成功才会 accept()：取消/失败一律不刷新选中项
+        if info is not None and dialog.result() == _DLG_ACCEPTED:
+            new_code = info.code
+            try:
+                from utils.i18n import reload_tables
+                reload_tables()
+            except Exception:  # noqa: BLE001
+                pass
+            self._refresh_language_packs(select_code=new_code)
+            return
+        self._refresh_language_packs()
+
+    def _uninstall_language(self, code: str, name: str) -> None:
+        """卸载用户语言包（内置包无此入口；卸载当前语言则回退简体中文）。"""
+        info = self._lang_rows.get(code) or {}
+        if info.get("builtin"):
+            return
+        answer = QMessageBox.question(
+            self, "卸载语言包",
+            "确定卸载「%s」（%s）吗？\n卸载后界面将回到内置简体中文译法。"
+            % (name, code),
+            _MB.Yes | _MB.No, _MB.No)
+        if answer != _MB.Yes:
+            return
+        try:
+            from utils import lang_pack
+            removed = lang_pack.uninstall_pack(code)
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.warning(self, "卸载失败", "删除语言包失败：%r" % (exc,))
+            return
+        if not removed:
+            QMessageBox.warning(
+                self, "卸载失败",
+                "未找到用户目录下的语言包文件（%s）。" % code)
+        try:
+            from utils.i18n import reload_tables
+            reload_tables()
+        except Exception:  # noqa: BLE001
+            pass
+        if str(self.config.get_ui_language()) == code:
+            # 当前语言被卸载：立即落盘回 zh_CN，避免下次启动查不到表
+            try:
+                self.config.set_ui_language("zh_CN")
+            except Exception as exc:  # noqa: BLE001
+                _log("回退界面语言失败: %r" % (exc,))
+            self._pending_language = "zh_CN"
+            self._refresh_language_packs(select_code="zh_CN")
+            QMessageBox.information(
+                self, "已切回简体中文",
+                "已卸载当前界面语言，程序已切回简体中文，请重启程序生效。")
+            return
+        self._refresh_language_packs()
 
     def _build_system_tab(self) -> QWidget:
         page = QWidget(self)
@@ -998,9 +1218,10 @@ class SettingsDialog(QDialog):
             self._apply_button.setEnabled(True)
 
     def _apply_general_settings(self) -> None:
-        # 界面语言（重启生效）
+        # 界面语言（重启生效）：取语言包列表里选中的那一行
         try:
-            code = self.ui_language_combo.currentData() or "zh_CN"
+            code = (getattr(self, "_pending_language", "")
+                    or self.config.get_ui_language() or "zh_CN")
             self.config.set_ui_language(str(code))
         except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
             _log("保存界面语言失败: %r" % (exc,))

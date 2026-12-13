@@ -187,6 +187,65 @@ def _parse_slideshow_args():
     return (os.path.abspath(path), max(0, page))
 
 
+def _parse_install_lang_args():
+    """解析 ``--install-lang <path>`` / ``--install-lang=<path>``（双击 ``.lag``）。
+
+    Returns:
+        Optional[str]: 出现该参数时返回其后的路径（缺参数时为空串）；
+        未出现时返回 ``None``——调用方据此判断是否需要路由到安装器。
+    """
+    args = sys.argv[1:]
+    for i, item in enumerate(args):
+        if item == "--install-lang":
+            path = args[i + 1] if i + 1 < len(args) else ""
+            return path.strip('"')
+        if item.startswith("--install-lang="):
+            return item.split("=", 1)[1].strip('"')
+    return None
+
+
+def _show_native_message(text, title="Lake View"):
+    """不依赖 Qt 的系统消息框（Qt 尚未初始化时也要能把错误说清楚）。"""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None, text, title, 0x10)
+            return
+        except Exception:  # noqa: BLE001 - 退化为 stderr
+            pass
+    print("%s: %s" % (title, text), file=sys.stderr)
+
+
+def _run_install_lang(path):
+    """``--install-lang`` 模式的完整流程（在 Qt 初始化之前调用）。
+
+    ① 文件不存在 → 系统消息框提示后退出（规格 §4）；
+    ② 已有实例在跑 → 走单实例管道把路径交给主实例，由它弹安装器
+       （规格 L08：**不允许**静默退出）；
+    ③ 没有主实例 → 本进程起 Qt，直接弹「Lake View 扩展包安装器」。
+
+    Returns:
+        int: 进程退出码。
+    """
+    if not path or not os.path.isfile(path):
+        _show_native_message("找不到语言包文件：\n%s" % (path or "（未提供路径）"))
+        return 1
+
+    if send_file_to_running_instance is not None:
+        try:
+            if send_file_to_running_instance(path):
+                return 0
+        except Exception as exc:  # noqa: BLE001 - 转发失败则本进程自己弹框
+            print("向已运行实例转发语言包失败: %r" % (exc,))
+
+    try:
+        from gui.lake_view import run_lang_pack_installer
+        return 0 if run_lang_pack_installer(path) else 1
+    except Exception as exc:  # noqa: BLE001
+        _show_native_message("无法打开语言包安装器：\n%r" % (exc,))
+        return 1
+
+
 def _ensure_single_instance(filepath: str = ""):
     """
     获取单实例锁；若已有实例在运行，则把待打开文件交给它并退出当前进程。
@@ -318,6 +377,13 @@ def main():
                 print(f"[relaunch] 等待旧进程 {wait_pid} 退出超时，继续启动")
         except Exception as exc:
             print(f"[relaunch] 等待旧进程失败，继续启动: {exc}")
+
+    # 语言包安装器模式（--install-lang <path>）：双击 .lag 文件关联走这里。
+    # 与 --thumbnail-worker 同级，必须在 _parse_file_argument 之前判定——
+    # 否则 .lag 会被入口守门判成"不支持的文件格式"并 exit(1)。
+    install_lang_path = _parse_install_lang_args()
+    if install_lang_path is not None:
+        sys.exit(_run_install_lang(install_lang_path))
 
     # 缩略图预读子进程（--thumbnail-worker）：纯 fitz 无头循环，不加载 Qt。
     # 必须最先判定，单独路由，绝不经过单实例锁，也不导入 gui 包。

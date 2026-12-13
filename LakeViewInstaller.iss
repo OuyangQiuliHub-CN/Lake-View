@@ -141,8 +141,12 @@ Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "THIRD-PARTY-NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Lake View"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\view_icon.ico"; Comment: "Lake View PDF Viewer"
-Name: "{autodesktop}\Lake View"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\view_icon.ico"; Comment: "Lake View PDF Viewer"; Tasks: desktopicon
+; ⚠️ AppUserModelID 是 Windows 现代通知（Toast）的**硬前提**：
+; 没有它，ToastNotificationManager 会静默丢弃通知（不报错、不显示），
+; 语言包安装后的「是否应用」提示就永远出不来。必须与程序里
+; SetCurrentProcessExplicitAppUserModelID("lakeview.viewer.1") 一致。
+Name: "{autoprograms}\Lake View"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\view_icon.ico"; Comment: "Lake View Document Viewer"; AppUserModelID: "lakeview.viewer.1"
+Name: "{autodesktop}\Lake View"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\_internal\view_icon.ico"; Comment: "Lake View Document Viewer"; Tasks: desktopicon; AppUserModelID: "lakeview.viewer.1"
 
 [Registry]
 ; ⚠️ 2026-12-12 起：**安装器不再注册任何默认打开方式**。

@@ -29,6 +29,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import sys
 import zipfile
 
@@ -42,11 +43,48 @@ MAX_TEXT_LEN = 2000
 MAX_BYTES = 8 * 1024 * 1024
 
 #: 语言元信息（code -> manifest 字段）。`zh_CN` 是内置源语言，表为空。
+#: BCP-47 语言代码。文件名与 manifest.code 都用这套写法。
+#: `en-US` / `en-GB` 分开：美式与英式拼写不同（color/colour、center/centre），
+#: 共用一个包会两边都别扭。后续加语言只需在这里加一行 + 一份 langs/<code>.json。
 LANGS = {
-    "zh_CN": {"name": "简体中文", "name_zh": "简体中文", "builtin": True, "version": "1.0"},
-    "zh_TW": {"name": "繁體中文", "name_zh": "繁体中文", "builtin": False, "version": "1.0"},
-    "en": {"name": "English", "name_zh": "英语", "builtin": False, "version": "1.0"},
+    "zh-CN": {"name": "简体中文", "name_zh": "简体中文", "builtin": True,
+              "version": "1.0", "source": "zh_CN"},
+    "zh-TW": {"name": "繁體中文", "name_zh": "繁体中文", "builtin": False,
+              "version": "1.0", "source": "zh_TW"},
+    "en-US": {"name": "English (US)", "name_zh": "英语（美式）", "builtin": False,
+              "version": "1.0", "source": "en"},
+    "en-GB": {"name": "English (UK)", "name_zh": "英语（英式）", "builtin": False,
+              "version": "1.0", "source": "en"},   # 由 en 表转写（见 _british()）
 }
+
+#: 通知文案 key：语言包**必须**提供，安装后 Toast 用目标语言询问是否切换
+NOTIFY_KEYS = ("语言包已安装", "是否立即切换界面语言？", "应用", "稍后")
+
+#: 美式 -> 英式拼写（只改明确有差异的词；`dialog`/`program` 在软件界面里保持美式，
+#: 因为 Windows 自身 UI 也是 dialog，改了反而与系统不一致）
+_GB_RULES = (
+    (r"\bcolor", "colour"), (r"\bColor", "Colour"),
+    (r"\bcenter", "centre"), (r"\bCenter", "Centre"),
+    (r"\bbehavior", "behaviour"), (r"\bBehavior", "Behaviour"),
+    (r"\blicense", "licence"), (r"\bLicense", "Licence"),
+    (r"\borganization", "organisation"), (r"\bOrganization", "Organisation"),
+    (r"\boptimize", "optimise"), (r"\bOptimize", "Optimise"),
+    (r"\bcustomize", "customise"), (r"\bCustomize", "Customise"),
+    (r"\binitialize", "initialise"), (r"\bInitialize", "Initialise"),
+    (r"\bsynchronize", "synchronise"), (r"\bSynchronize", "Synchronise"),
+    (r"\bfavorite", "favourite"), (r"\bFavorite", "Favourite"),
+)
+
+
+def _british(table: dict) -> dict:
+    """把美式英文表转成英式拼写（只动译文，不动中文 key）。"""
+    out = {}
+    for key, value in table.items():
+        if isinstance(value, str):
+            for pattern, repl in _GB_RULES:
+                value = re.sub(pattern, repl, value)
+        out[key] = value
+    return out
 
 EULA = """Lake View 语言包许可条款
 
@@ -62,10 +100,11 @@ EULA = """Lake View 语言包许可条款
 
 
 def _load_source(code: str) -> dict:
-    """读 `langs/<code>.json` 的 table；简中没有源文件时返回空表。"""
-    path = os.path.join(SRC_DIR, "%s.json" % code)
+    """读源数据 `langs/<source>.json` 的 table；简中没有源文件时返回空表。"""
+    src = LANGS[code].get("source", code)
+    path = os.path.join(SRC_DIR, "%s.json" % src)
     if not os.path.isfile(path):
-        if code == "zh_CN":
+        if LANGS[code].get("builtin"):
             return {}
         raise SystemExit("缺少语言包源数据：%s" % path)
     with io.open(path, encoding="utf-8") as fh:
@@ -78,7 +117,7 @@ def _load_source(code: str) -> dict:
 
 def _validate(code: str, table: dict) -> None:
     """按规范上限校验；超限直接失败（不裁剪）。"""
-    if code != "zh_CN":
+    if not LANGS[code].get("builtin"):
         if not table:
             raise SystemExit("%s 词条为空（只有内置简体中文允许空表）" % code)
         if len(table) > MAX_ENTRIES:
@@ -120,11 +159,30 @@ def _write_lag(code: str, table: dict, out_dir: str) -> str:
     return path
 
 
+#: 通知文案的实际译文（zh-CN 是源语言，无需写表）
+NOTIFY_FILL = {
+    "zh-TW": {"语言包已安装": "語言包已安裝",
+              "是否立即切换界面语言？": "是否立即切換介面語言？",
+              "应用": "套用", "稍后": "稍後"},
+    "en-GB": {"语言包已安装": "Language pack installed",
+              "是否立即切换界面语言？": "Switch the interface language now?",
+              "应用": "Apply", "稍后": "Later"},
+    "en-US": {"语言包已安装": "Language pack installed",
+              "是否立即切换界面语言？": "Switch the interface language now?",
+              "应用": "Apply", "稍后": "Later"},
+}
+
+
 def main() -> int:
     os.makedirs(OUT_DIR, exist_ok=True)
     built = []
     for code in LANGS:
-        table = _load_source(code)
+        table = dict(_load_source(code))
+        # 通知文案：语言包必须自带，缺失时安装后的 Toast 会退回简体
+        if code != "zh-CN":
+            table.update(NOTIFY_FILL.get(code, {}))
+        if code == "en-GB":
+            table = _british(table)
         _validate(code, table)
         path = _write_lag(code, table, OUT_DIR)
         built.append((code, path, len(table)))
@@ -144,7 +202,7 @@ def main() -> int:
             with open(os.path.join(langs_dir, "%s.lag" % code), "wb") as dst:
                 dst.write(data)
         # 内置简体中文单独放一份到 _internal（不可卸载的兜底）
-        zh = os.path.join(OUT_DIR, "zh_CN.lag")
+        zh = os.path.join(OUT_DIR, "zh-CN.lag")
         if os.path.isfile(zh):
             with open(zh, "rb") as src:
                 data = src.read()
@@ -153,6 +211,25 @@ def main() -> int:
         print("  已分发到 dist/view-M/langs/ 与 _internal/langs/")
     else:
         print("  dist/view-M 尚未构建，仅生成到 build_trash/langpack/")
+    # ① GitHub 在线获取用的索引（langs/index.json，随仓库与 Release 分发）
+    import hashlib
+    index = {"index_version": 1, "packs": []}
+    for code, path, count in built:
+        with open(path, "rb") as fh:
+            blob = fh.read()
+        index["packs"].append({
+            "code": code,
+            "name": LANGS[code]["name"],
+            "file": os.path.basename(path),
+            "sha256": hashlib.sha256(blob).hexdigest(),
+            "size": len(blob),
+            "version": LANGS[code]["version"],
+            "builtin": bool(LANGS[code]["builtin"]),
+        })
+    idx_path = os.path.join(SRC_DIR, "index.json")
+    io.open(idx_path, "w", encoding="utf-8").write(
+        json.dumps(index, ensure_ascii=False, indent=1, sort_keys=True) + "\n")
+    print("  langs/index.json 已更新（%d 个包）" % len(index["packs"]))
     print("✓ 共 %d 个语言包" % len(built))
     return 0
 

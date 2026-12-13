@@ -1,0 +1,480 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""``.lag`` 语言包：格式校验、目录扫描、安装与卸载。
+
+规格单一来源：``docs/语言包格式.md``（v1）。
+
+为什么单独成模块
+----------------
+语言包涉及**三处入口**——命令行 ``--install-lang``、设置页「导入语言包…」、
+单实例 IPC 转发——如果每处各写一份校验，规则必然漂移（"设置页能装、
+双击却拒绝"）。因此：
+
+* :func:`validate_pack` 是**唯一**实现规格 §1 七条校验的地方，安装时必须
+  重新调用（不信调用方）；
+* :func:`load_table` 是**宽松**版本（给运行期 :mod:`utils.i18n` 用）：坏包
+  不抛异常，跳过该条或整包，绝不拖垮启动（规格 L12）；
+* :func:`install_pack` 先写同目录临时文件再 :func:`os.replace` 原子改名，
+  失败不留残余（规格 L11）。
+
+本模块**只用标准库**，不导入 Qt —— 这样 :mod:`viewer` 在创建 QApplication
+之前就能路由 ``--install-lang``。
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import tempfile
+import zipfile
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+# ── 规格 §1 的硬性上限（改这里 = 改规格，请同步文档）──────────────
+FORMAT_ID = "lakeview-lang"
+FORMAT_VERSION_MAX = 1
+MAX_TABLE_ENTRIES = 20000
+MAX_ENTRY_CHARS = 2000
+MAX_FILE_BYTES = 8 * 1024 * 1024
+
+LANG_FILE_EXT = ".lag"
+MANIFEST_NAME = "manifest.json"
+TABLE_NAME = "lang.json"
+EULA_NAME = "EULA.txt"
+
+BUILTIN_ZH_CN = "zh_CN"
+BUILTIN_ZH_CN_NAME = "简体中文"
+
+#: 语言代码：BCP-47 子集，仅 [A-Za-z0-9_-]，长度 2–20（规格 §1 第 3 条）
+CODE_PATTERN = r"^[A-Za-z0-9_-]{2,20}$"
+_CODE_RE = re.compile(CODE_PATTERN)
+
+
+class LangPackError(Exception):
+    """语言包校验失败。``rule`` 为规格 §1 的条目号，``message`` 为具体原因。"""
+
+    def __init__(self, rule: int, message: str):
+        self.rule = int(rule)
+        self.message = message
+        super().__init__("校验第 %d 条失败：%s" % (self.rule, message))
+
+
+@dataclass
+class LangPackInfo:
+    """一份通过校验的语言包。"""
+
+    path: str
+    code: str
+    name: str
+    name_zh: str = ""
+    author: str = ""
+    version: str = ""
+    builtin: bool = False
+    table: Dict[str, str] = field(default_factory=dict)
+    eula: str = ""
+
+    @property
+    def entry_count(self) -> int:
+        return len(self.table)
+
+    def display_name(self) -> str:
+        return self.name or self.name_zh or self.code
+
+
+# ── 目录 ────────────────────────────────────────────────────────────
+
+
+def user_langs_dir() -> str:
+    """用户语言包目录：``%USERPROFILE%\\.lake_view\\langs``。"""
+    return os.path.join(os.path.expanduser("~"), ".lake_view", "langs")
+
+
+def _app_root() -> str:
+    """程序根目录（源码树时是仓库根，冻结时是 exe 所在目录）。"""
+    import sys
+
+    if getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(sys.executable))
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def builtin_langs_dirs() -> List[str]:
+    """随程序分发的语言包目录（后两个是开发期源码树 / onefile 解包目录）。"""
+    import sys
+
+    root = _app_root()
+    dirs = [os.path.join(root, "_internal", "langs"), os.path.join(root, "langs")]
+    meipass = getattr(sys, "_MEIPASS", "")
+    if meipass:
+        extra = os.path.join(meipass, "langs")
+        if extra not in dirs:
+            dirs.append(extra)
+    return dirs
+
+
+def lang_dirs() -> List[str]:
+    """查找顺序（同一 ``code`` 以**先命中**为准，规格 §2）。
+
+    ① 用户目录（便于覆盖内置译法）
+    ② ``_internal/langs``（安装目录，随安装包分发）
+    ③ ``langs``（源码树 / onefile 解包目录）
+    """
+    dirs = [user_langs_dir()]
+    for folder in builtin_langs_dirs():
+        if folder not in dirs:
+            dirs.append(folder)
+    return dirs
+
+
+def is_builtin_dir(folder: str) -> bool:
+    return os.path.abspath(folder) != os.path.abspath(user_langs_dir())
+
+
+def is_valid_code(code: str) -> bool:
+    return bool(code) and bool(_CODE_RE.match(str(code)))
+
+
+# ── 读取（宽松）────────────────────────────────────────────────────
+
+
+def _decode_text(raw: bytes) -> str:
+    """解码 UTF-8 文本；**必须**容忍 BOM（Windows 记事本存盘会加）。"""
+    return bytes(raw).decode("utf-8-sig")
+
+
+def _read_json_member(zf: zipfile.ZipFile, name: str):
+    """读 ZIP 内的 JSON 成员；成员不存在时抛 ``KeyError``。"""
+    return json.loads(_decode_text(zf.read(name)))
+
+
+def read_manifest(path: str) -> Optional[dict]:
+    """宽松读取 manifest.json：坏包/缺文件一律返回 None（不抛异常）。"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            data = _read_json_member(zf, MANIFEST_NAME)
+        return data if isinstance(data, dict) else None
+    except Exception:  # noqa: BLE001 - 扫描期必须容错
+        return None
+
+
+def load_table(path: str) -> Dict[str, str]:
+    """宽松读取 ``lang.json`` 的 ``table``（供运行期 i18n 使用）。
+
+    与 :func:`validate_pack` 的差别：**不抛异常**——zip 损坏、JSON 坏了、
+    某条 value 不是字符串，都只影响该条/该包，绝不拖垮启动（规格 L12）。
+    """
+    try:
+        with zipfile.ZipFile(path) as zf:
+            data = _read_json_member(zf, TABLE_NAME)
+    except Exception:  # noqa: BLE001
+        return {}
+    table = data.get("table") if isinstance(data, dict) else None
+    if not isinstance(table, dict):
+        return {}
+    out: Dict[str, str] = {}
+    for key, value in table.items():
+        if isinstance(key, str) and isinstance(value, str) and key:
+            out[key] = value
+    return out
+
+
+def load_eula(path: str) -> str:
+    """读取 ``EULA.txt``；缺失返回空串（安装器据此显示占位文案）。"""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            return _decode_text(zf.read(EULA_NAME))
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def load_table_by_code(code: str) -> Dict[str, str]:
+    """按目录优先级取某 code 的译表（第一个非空表命中即返回）。"""
+    if not is_valid_code(code):
+        return {}
+    for folder in lang_dirs():
+        path = os.path.join(folder, code + LANG_FILE_EXT)
+        if os.path.isfile(path):
+            table = load_table(path)
+            if table:
+                return table
+    return {}
+
+
+# ── 校验（严格，规格 §1 七条）────────────────────────────────────────
+
+
+def validate_pack(path: str) -> LangPackInfo:
+    """按规格 §1 逐条校验，通过则返回 :class:`LangPackInfo`。
+
+    Raises:
+        LangPackError: 任一条不通过；``str(exc)`` 即面向用户的失败原因
+            （形如「校验第 3 条失败：语言代码只能包含字母、数字、下划线或连字符」）。
+    """
+    path = str(path or "")
+    if not path or not os.path.isfile(path):
+        raise LangPackError(1, "找不到语言包文件：%s" % path)
+
+    # 第 7 条：文件总大小上限 8 MB（先查，避免对超大文件做任何解压）
+    try:
+        size = os.path.getsize(path)
+    except OSError as exc:
+        raise LangPackError(1, "无法读取文件：%s" % exc)
+    if size > MAX_FILE_BYTES:
+        raise LangPackError(
+            7, "文件大小 %.1f MB 超过 8 MB 上限" % (size / (1024.0 * 1024.0)))
+
+    try:
+        zf = zipfile.ZipFile(path)
+    except Exception as exc:  # noqa: BLE001 - BadZipFile / OSError
+        raise LangPackError(1, "不是合法的 ZIP 容器（%s）" % exc)
+
+    with zf:
+        names = set(zf.namelist())
+        for member in (MANIFEST_NAME, TABLE_NAME):
+            if member not in names:
+                raise LangPackError(1, "压缩包内缺少 %s" % member)
+
+        try:
+            manifest = _read_json_member(zf, MANIFEST_NAME)
+        except Exception as exc:  # noqa: BLE001
+            raise LangPackError(1, "manifest.json 不是合法 JSON（%s）" % exc)
+        if not isinstance(manifest, dict):
+            raise LangPackError(1, "manifest.json 必须是 JSON 对象")
+
+        try:
+            lang_data = _read_json_member(zf, TABLE_NAME)
+        except Exception as exc:  # noqa: BLE001
+            raise LangPackError(1, "lang.json 不是合法 JSON（%s）" % exc)
+        if not isinstance(lang_data, dict):
+            raise LangPackError(1, "lang.json 必须是 JSON 对象")
+
+        # 第 2 条：format / format_version
+        if manifest.get("format") != FORMAT_ID:
+            raise LangPackError(
+                2, "format 必须为 \"%s\"（实际：%r）"
+                % (FORMAT_ID, manifest.get("format")))
+        raw_version = manifest.get("format_version", 1)
+        if not isinstance(raw_version, int) or isinstance(raw_version, bool):
+            raise LangPackError(
+                2, "format_version 必须是整数（实际：%r）" % (raw_version,))
+        if raw_version > FORMAT_VERSION_MAX:
+            raise LangPackError(
+                2, "语言包格式版本 %d 高于本程序支持的 %d，请升级 Lake View"
+                % (raw_version, FORMAT_VERSION_MAX))
+
+        # 第 3 条：code
+        code = manifest.get("code")
+        if not isinstance(code, str) or not code.strip():
+            raise LangPackError(3, "语言代码（code）不能为空")
+        code = code.strip()
+        if not is_valid_code(code):
+            raise LangPackError(
+                3, "语言代码 %r 只能包含字母、数字、下划线或连字符，长度 2–20"
+                % code)
+
+        # 第 4 条：name
+        name = manifest.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise LangPackError(4, "语言名称（name）不能为空")
+        name = name.strip()
+
+        # 第 5 条：table 非空、key/value 都是字符串
+        table = lang_data.get("table")
+        if not isinstance(table, dict) or not table:
+            raise LangPackError(5, "lang.json 的 table 必须是非空对象")
+        clean: Dict[str, str] = {}
+        for key, value in table.items():
+            if not isinstance(key, str) or not isinstance(value, str):
+                raise LangPackError(
+                    5, "table 里的 key 与 value 都必须是字符串（问题条目：%r）"
+                    % (key,))
+            clean[key] = value
+
+        # 第 6 条：条目数 / 单条长度上限
+        if len(clean) > MAX_TABLE_ENTRIES:
+            raise LangPackError(
+                6, "词条 %d 条，超过 %d 条上限"
+                % (len(clean), MAX_TABLE_ENTRIES))
+        for key, value in clean.items():
+            if len(key) > MAX_ENTRY_CHARS or len(value) > MAX_ENTRY_CHARS:
+                raise LangPackError(
+                    6, "单条 key/value 长度上限 %d 字符（问题 key：%r）"
+                    % (MAX_ENTRY_CHARS, key[:40]))
+
+        eula = ""
+        if EULA_NAME in names:
+            try:
+                eula = _decode_text(zf.read(EULA_NAME))
+            except Exception:  # noqa: BLE001 - EULA 坏了不影响安装
+                eula = ""
+
+    def _opt_str(key: str) -> str:
+        value = manifest.get(key)
+        return value.strip() if isinstance(value, str) else ""
+
+    return LangPackInfo(
+        path=path,
+        code=code,
+        name=name,
+        name_zh=_opt_str("name_zh"),
+        author=_opt_str("author"),
+        version=_opt_str("version"),
+        builtin=bool(manifest.get("builtin") is True),
+        table=clean,
+        eula=eula,
+    )
+
+
+# ── 扫描 ───────────────────────────────────────────────────────────
+
+
+def _scan_dir(folder: str) -> List[Tuple[str, str, bool, str]]:
+    """扫描一个目录下的 ``*.lag``，返回 ``(code, name, builtin, path)``。"""
+    out: List[Tuple[str, str, bool, str]] = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    builtin = is_builtin_dir(folder)
+    for fname in names:
+        if not fname.lower().endswith(LANG_FILE_EXT):
+            continue
+        path = os.path.join(folder, fname)
+        if not os.path.isfile(path):
+            continue
+        manifest = read_manifest(path)
+        if not manifest:
+            continue
+        code = manifest.get("code")
+        if not isinstance(code, str) or not is_valid_code(code.strip()):
+            continue
+        name = manifest.get("name")
+        if not isinstance(name, str) or not name.strip():
+            name = code.strip()
+        out.append((code.strip(), name.strip(), builtin, path))
+    return out
+
+
+def scan_packs() -> List[Tuple[str, str, bool, str]]:
+    """按优先级扫描全部已安装包（同一 code 只保留先命中的那个）。"""
+    seen = set()
+    result: List[Tuple[str, str, bool, str]] = []
+    for folder in lang_dirs():
+        for item in _scan_dir(folder):
+            code = item[0]
+            key = code.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            result.append(item)
+    return result
+
+
+def installed_languages() -> List[Tuple[str, str, bool]]:
+    """已安装语言包列表：``[(code, name, builtin)]``（规格 §7）。
+
+    * 简体中文**永远在列表里**（内置兜底，不可卸载）——即使没带
+      ``zh_CN.lag``（源码树常见）；
+    * 用户包覆盖同 code 的内置包时，只出现用户包一行（``builtin=False``）。
+    """
+    packs = scan_packs()
+    result: List[Tuple[str, str, bool]] = []
+    for code, name, builtin, _path in packs:
+        result.append((code, name, builtin))
+    if not any(code.lower() == BUILTIN_ZH_CN.lower() for code, _n, _b in result):
+        result.insert(0, (BUILTIN_ZH_CN, BUILTIN_ZH_CN_NAME, True))
+    # 简体中文永远排第一，其余按代码排序（稳定，避免每次打开设置页顺序乱跳）
+    result.sort(key=lambda item: (item[0].lower() != BUILTIN_ZH_CN.lower(),
+                                  item[0].lower()))
+    return result
+
+
+def pack_path_for(code: str) -> str:
+    """某 code 实际生效的 ``.lag`` 路径；未安装返回空串。"""
+    for item_code, _name, _builtin, path in scan_packs():
+        if item_code.lower() == str(code).lower():
+            return path
+    return ""
+
+
+def user_pack_path(code: str) -> str:
+    """用户目录下某 code 的目标路径（无论是否存在）。"""
+    return os.path.join(user_langs_dir(), "%s%s" % (code, LANG_FILE_EXT))
+
+
+def has_user_pack(code: str) -> bool:
+    return is_valid_code(code) and os.path.isfile(user_pack_path(code))
+
+
+def has_builtin_pack(code: str) -> bool:
+    if not is_valid_code(code):
+        return False
+    for folder in builtin_langs_dirs():
+        if os.path.isfile(os.path.join(folder, "%s%s" % (code, LANG_FILE_EXT))):
+            return True
+    return False
+
+
+# ── 安装 / 卸载 ────────────────────────────────────────────────────
+
+
+def install_pack(src_path: str) -> Tuple[LangPackInfo, str]:
+    """校验并安装到用户目录（保留原始 ``.lag``，便于再次分发）。
+
+    写入流程：同目录临时文件 → ``os.replace`` 原子改名。任何一步失败都会
+    删掉临时文件，**不留残余、也不破坏已装的旧包**（``os.replace`` 之前
+    失败时旧文件原样保留）。
+
+    Returns:
+        tuple: ``(info, target_path)``
+
+    Raises:
+        LangPackError: 校验不通过（一条文件都不写）。
+        OSError: 磁盘错误（临时文件已清理）。
+    """
+    info = validate_pack(src_path)  # 重新校验，绝不相信调用方的结论
+
+    target_dir = user_langs_dir()
+    os.makedirs(target_dir, exist_ok=True)
+    target = user_pack_path(info.code)
+
+    fd, tmp_path = tempfile.mkstemp(
+        prefix=".lag-install-", suffix=".tmp", dir=target_dir)
+    os.close(fd)
+    try:
+        shutil.copyfile(info.path, tmp_path)
+        os.replace(tmp_path, target)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
+    return info, target
+
+
+def uninstall_pack(code: str) -> bool:
+    """删除用户目录下的语言包（内置包永不可删）。
+
+    Returns:
+        bool: 是否真的删除了文件（文件本来就不存在时返回 False）。
+    """
+    if not is_valid_code(code):
+        return False
+    target = user_pack_path(code)
+    if not os.path.isfile(target):
+        return False
+    os.remove(target)
+    return True
+
+
+def describe(info: LangPackInfo) -> str:
+    """安装器顶部一行摘要：语言包 · N 条 · 作者 X · 版本 Y。"""
+    parts = ["语言包", "%d 条" % info.entry_count]
+    if info.author:
+        parts.append("作者 %s" % info.author)
+    if info.version:
+        parts.append("版本 %s" % info.version)
+    return " · ".join(parts)
