@@ -176,9 +176,26 @@ def main() -> int:
     man = os.path.join(ROOT, "setup", "release", "manifest.json")
     if os.path.isfile(man):
         assets.append(man)
-    # ⚠️ **不把语言包挂到主仓库 Release**（用户 2026-12-13 明确要求）：
-    #    语言包的发布与分发全部在独立仓库 Lake-View-LangPacks，
-    #    主程序只在安装包里带一份（离线可用）。
+    # ⚠️ 语言包不挂主仓库（归 Lake-View-LangPacks）。
+    # 但**补丁包 .lkp 必须挂主仓库 Release**：用户 2026-12-13 明确
+    # 「单独补丁仓库不能公开」，因此补丁随主仓库发布；索引 http 地址指向
+    # 仓库内 patches/index.xml（固定路径，服务可稳定读取）。
+    patch_dir = os.path.join(ROOT, "patches")
+    if os.path.isdir(patch_dir):
+        for name in sorted(os.listdir(patch_dir)):
+            if name.lower().endswith(".lkp"):
+                assets.append(os.path.join(patch_dir, name))
+    latest_lkp = None
+    try:
+        from utils.version import VERSION as _V
+        candidate = os.path.join(ROOT, "setup", "release")
+        for name in sorted(os.listdir(candidate)):
+            if name.lower().endswith(".lkp"):
+                latest_lkp = os.path.join(candidate, name)
+    except Exception:  # noqa: BLE001
+        pass
+    if latest_lkp:
+        assets.append(latest_lkp)
 
     for path in assets:
         name = os.path.basename(path)

@@ -3,8 +3,8 @@
 
 import os
 
-MAJOR_VERSION = "26H13"
-VERSION = "1.8.1"
+MAJOR_VERSION = "26H14"
+VERSION = "1.9.0"
 
 
 def _frozen_build():

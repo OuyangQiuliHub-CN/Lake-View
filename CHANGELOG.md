@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-13
+
+### 新增
+
+- **`.lkp` 独立更新包**（Lake 更新安装包）：ZIP + `manifest.json`（`format: lakeview-update`）
+  - 双击 `.lkp` 弹「Lake View 更新包安装器」：目标版本 / 构建号 / 更新类型 / 从当前版本升级 / 更新日志 / EULA 同意
+  - 校验 6 条（含**路径穿越拦截**、逐文件 sha256、版本必须更高）；全部通过才落 `pending_update`，**任一不符一个字节不写**
+  - 安装后提示「程序退出后应用」，可「立即重启应用」（先由独立更新器替换载荷再拉起）
+  - 命名：补丁 `KB<年份><发布日><类型>.lkp`（功能 1 / 质量 5 / 安全 4）；**年度更新无 KB 前缀**（`27H1.lkp`）
+  - 补丁索引 `patches/index.xml`（随仓库分发，固定 raw 地址）
+- **`Lvus` 后台更新服务**：`Lake View Update Service`，自动启动
+  - `ctypes` 直接实现 `StartServiceCtrlDispatcherW`（零新依赖），无 Qt、无单实例
+  - 每 6 小时（可配）检查补丁索引 → 下载到 `%ProgramData%\LakeView\downloads\` → 写 `ready.json`
+  - 日志 `%ProgramData%\LakeView\service.log`（1 MB × 3 滚动）
+  - 安装器自动 `sc create/description/start`，卸载时 `sc stop/delete`
+
+### 变更
+
+- 版本号 **1.9.0**（副 tag **26H14**）
+- 主程序启动时清理已应用的 `pending_update`（避免反复提示有更新）
+
 ## [1.8.1] - 2026-12-13
 
 ### 新增

@@ -214,7 +214,11 @@ def _write_index(target: str, version: str, build_code: str, update_type: str) -
     import datetime as _dt
     import xml.etree.ElementTree as ET
 
-    index_path = os.path.join(os.path.dirname(target), "index.xml")
+    # 索引必须放在**仓库内固定路径**（patches/index.xml），服务才能拿到稳定的
+    # raw 地址；Release 资产的 URL 随版本变化，不适合作索引位置。
+    patch_dir = os.path.join(ROOT, "patches")
+    os.makedirs(patch_dir, exist_ok=True)
+    index_path = os.path.join(patch_dir, "index.xml")
     root = ET.Element("lkp-index", {"version": "1"})
     records = []
     if os.path.isfile(index_path):
@@ -238,6 +242,9 @@ def _write_index(target: str, version: str, build_code: str, update_type: str) -
         "released": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "sha256": digest.hexdigest(),
         "size": str(os.path.getsize(target)),
+        # Release 资产地址（由 publish_release 按 v<VERSION> 上传后可用）；
+        # 留空时客户端回退「同目录 + file」解析
+        "url": os.environ.get("LAKEVIEW_PATCH_URL", ""),
     }
     # 同一版本/构建号覆盖旧记录（重打包不产生重复条目）
     records = [r for r in records

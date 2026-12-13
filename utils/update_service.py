@@ -31,13 +31,15 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 __all__ = [
     "SERVICE_NAME",
@@ -110,6 +112,147 @@ def _now_iso() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+# ── 补丁索引 index.xml（规格 §5.3）──────────────────────────────────
+
+#: 独立补丁仓库里的索引地址（与 ``.lkp`` 同目录，``tools/build_lkp.py`` 维护）。
+DEFAULT_INDEX_URL = ("https://raw.githubusercontent.com/OuyangQiuliHub-CN/"
+                     "Lake-View-Patches/main/index.xml")
+#: 覆盖索引地址的环境变量（内网/离线部署、以及 QA 注入用）
+INDEX_URL_ENV = "LAKEVIEW_LKP_INDEX_URL"
+#: 索引文件体积上限（正常只有几 KB；防被塞进巨型文件）
+INDEX_MAX_BYTES = 2 * 1024 * 1024
+
+INDEX_ROOT_TAG = "lkp-index"
+INDEX_PACKAGE_TAG = "package"
+#: ``<package>`` 的必备属性（缺任一 = 索引损坏，本轮跳过）
+INDEX_REQUIRED_ATTRS = ("file", "version", "sha256", "size")
+
+#: ``<年份>.<月份>.<构建日>[-<构建号>]``：``1.8.1`` / ``27.1.1-27H1``
+_VERSION_LOOSE_RE = re.compile(r"^(\d{1,2})\.(\d{1,2})\.(\d{1,2})(?:-([0-9A-Za-z]+))?$")
+#: 版本号后缀里的构建号：``27H1`` -> (27, 1)
+_BUILD_CODE_RE = re.compile(r"^(\d{2})H(\d+)$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+class LkpIndexError(Exception):
+    """``index.xml`` 结构不合法（缺节点 / 缺属性 / 值非法）。"""
+
+
+def index_url() -> str:
+    """索引地址：环境变量优先，否则 :data:`DEFAULT_INDEX_URL`。"""
+    return (os.environ.get(INDEX_URL_ENV) or "").strip() or DEFAULT_INDEX_URL
+
+
+def parse_version_loose(value: Any) -> Optional[Tuple[int, int, int, int, int]]:
+    """把版本号解析成**可比较**的元组，兼容两套结构。
+
+    * ``1.8.1``（26Hxx 阶段）→ ``(1, 8, 1, 0, 0)``
+    * ``27.1.1-27H1``（27H1 起新结构）→ ``(27, 1, 1, 27, 1)``
+    * ``27.1.1`` → ``(27, 1, 1, 0, 0)``
+
+    后两位是版本号后缀里的**构建号** ``<YY>H<n>``，用于同一天多个包时定序。
+
+    Returns:
+        元组；**解析失败返回 ``None``**（调用方记日志跳过，绝不抛异常——
+        规格要求「解析失败就跳过该轮」）。
+    """
+    text = str(value or "").strip()
+    if text[:1] in ("v", "V") and text[1:2].isdigit():
+        text = text[1:]
+    match = _VERSION_LOOSE_RE.match(text)
+    if not match:
+        return None
+    major, minor, micro = (int(match.group(1)), int(match.group(2)),
+                           int(match.group(3)))
+    build_year, build_seq = 0, 0
+    suffix = match.group(4)
+    if suffix:
+        build = _BUILD_CODE_RE.match(suffix)
+        if not build:
+            return None
+        build_year, build_seq = int(build.group(1)), int(build.group(2))
+    return (major, minor, micro, build_year, build_seq)
+
+
+def parse_index_xml(data: Any) -> List[Dict[str, Any]]:
+    """解析 ``index.xml``，返回 ``[{"file","version","build","type","sha256",
+    "size","released"}]``（节点顺序无意义）。
+
+    Raises:
+        LkpIndexError: 根节点不对、``<package>`` 缺必备属性、sha256/size/file
+            值非法、版本号无法解析——**全部**视为「索引损坏 → 本轮跳过」。
+    """
+    import xml.etree.ElementTree as ET
+
+    raw = data.encode("utf-8") if isinstance(data, str) else bytes(data or b"")
+    if not raw.strip():
+        raise LkpIndexError("索引内容为空")
+    try:
+        root = ET.fromstring(raw)
+    except Exception as exc:  # noqa: BLE001 - ParseError
+        raise LkpIndexError("不是合法的 XML（%s）" % exc)
+
+    if str(root.tag) != INDEX_ROOT_TAG:
+        raise LkpIndexError("根节点必须是 <%s>（实际 <%s>）"
+                            % (INDEX_ROOT_TAG, root.tag))
+
+    packages: List[Dict[str, Any]] = []
+    for node in list(root):
+        if str(node.tag) != INDEX_PACKAGE_TAG:
+            continue  # 未知节点忽略（前向兼容）
+        attrs = {key: str(value or "").strip() for key, value in node.attrib.items()}
+        missing = [key for key in INDEX_REQUIRED_ATTRS if not attrs.get(key)]
+        if missing:
+            raise LkpIndexError("<package> 缺少属性：%s" % ", ".join(missing))
+        name = attrs["file"]
+        if "/" in name or "\\" in name or name in (".", ".."):
+            raise LkpIndexError("file 必须是纯文件名（实际：%r）" % name)
+        if not _SHA256_RE.match(attrs["sha256"].lower()):
+            raise LkpIndexError("%s 的 sha256 不是 64 位十六进制" % name)
+        try:
+            size = int(attrs["size"])
+        except (TypeError, ValueError):
+            raise LkpIndexError("%s 的 size 不是整数（实际：%r）"
+                                % (name, attrs["size"]))
+        if size < 0:
+            raise LkpIndexError("%s 的 size 为负数" % name)
+        if parse_version_loose(attrs["version"]) is None:
+            raise LkpIndexError("%s 的 version 无法解析（实际：%r）"
+                                % (name, attrs["version"]))
+        packages.append({
+            "file": name,
+            "version": attrs["version"],
+            "build": attrs.get("build", ""),
+            "type": attrs.get("type", ""),
+            "sha256": attrs["sha256"].lower(),
+            "size": size,
+            "released": attrs.get("released", ""),
+        })
+    return packages
+
+
+def pick_package(packages: List[Dict[str, Any]],
+                 current: str) -> Optional[Dict[str, Any]]:
+    """选出「版本高于当前」里**最高**的那个包（节点顺序无意义）。
+
+    Returns:
+        命中的包字典；没有更新的包返回 ``None``；当前版本号无法解析也返回
+        ``None``（调用方据此跳过该轮，不做任何下载）。
+    """
+    base = parse_version_loose(current)
+    if base is None:
+        return None
+    best: Optional[Dict[str, Any]] = None
+    best_key: Optional[Tuple[int, int, int, int, int]] = None
+    for item in packages or []:
+        key = parse_version_loose(item.get("version"))
+        if key is None or key <= base:
+            continue
+        if best_key is None or key > best_key:
+            best, best_key = item, key
+    return best
+
+
 class ServiceLog:
     """极简滚动日志：单文件 1 MB，滚动保留 3 个副本。
 
@@ -171,6 +314,69 @@ class ServiceLog:
 
 # ── 服务主体（纯逻辑，可离线测试）──────────────────────────────────
 
+#: 补丁索引（仓库内固定路径，服务与客户端都读它）。
+#: 用户明确「单独补丁仓库不能公开」，所以索引与 .lkp 都走主仓库：
+#: 索引在 main 分支的 patches/index.xml，包作为 Release 资产（latest 可匿名下载）。
+PATCH_INDEX_URL = (
+    "https://raw.githubusercontent.com/OuyangQiuliHub-CN/Lake-View/main/patches/index.xml")
+
+
+def _version_key(text: str):
+    """版本号 → 可比较元组（取所有数字段）；无法解析返回 None。
+
+    两种结构都要能吃：``1.8.1`` 与 ``27.1.1-27H1`` → (27,1,1,27,1)；
+    解析失败返回 None，调用方跳过该条，不影响其它包。
+    """
+    import re
+    parts = re.findall(r"\d+", str(text or ""))
+    return tuple(int(p) for p in parts) if parts else None
+
+
+def _pick_from_index(packages: list, current_version: str) -> dict:
+    """从索引里挑出版本高于当前、且最高的一个包（节点顺序无意义）。
+
+    版本比较用 ``utils.version`` 的宽松解析：新结构（27.1.1-27H1）与旧结构
+    （1.8.1）都可能出现，解析失败即跳过该条，绝不抛异常。
+    """
+    best = None
+    best_key = None
+    for item in packages or []:
+        version = str(item.get("version") or "").strip()
+        if not version:
+            continue
+        key = _version_key(version)
+        if key is None:
+            continue
+        if current_version:
+            cur = _version_key(current_version)
+            if cur is not None and key <= cur:
+                continue
+        if best_key is None or key > best_key:
+            best, best_key = item, key
+    return best or {}
+
+
+def parse_index_xml(data: bytes) -> list:
+    """解析 ``<lkp-index>``，返回 ``[{file,version,build,type,sha256,size,url}]``。
+
+    结构坏 / 缺节点 → 返回空列表（调用方据此跳过本轮，不写 ready.json）。
+    """
+    import xml.etree.ElementTree as ET
+    try:
+        root = ET.fromstring(data)
+    except Exception:  # noqa: BLE001
+        return []
+    if root.tag != "lkp-index":
+        return []
+    out = []
+    for node in root.findall("package"):
+        item = dict(node.attrib)
+        if not item.get("file") or not item.get("version"):
+            continue
+        out.append(item)
+    return out
+
+
 class ServiceRuntime:
     """一次服务生命周期的运行体：检查 → 下载 → 写 ready.json → 等待。
 
@@ -181,7 +387,7 @@ class ServiceRuntime:
     def __init__(self, *, stop_event: Optional[threading.Event] = None,
                  opener: Any = None, interval_hours: Optional[int] = None,
                  work_dir: str = "", logger: Optional[ServiceLog] = None,
-                 current_version: str = "", channel: Optional[str] = None,
+                 current_version: str = "", index_url: str = "",
                  proxy: Optional[str] = None):
         self.stop_event = stop_event or threading.Event()
         self.opener = opener
@@ -189,8 +395,8 @@ class ServiceRuntime:
                                else self._config_interval())
         self.work_dir = work_dir or program_data_dir()
         self.log = logger or ServiceLog(os.path.join(self.work_dir, LOG_FILE_NAME))
-        self._version = current_version
-        self._channel = channel
+        self._version = str(current_version or "")
+        self.index_url = str(index_url or "") or globals()["index_url"]()
         self._proxy = proxy
 
     # ── 配置 ────────────────────────────────────────────────
@@ -245,6 +451,33 @@ class ServiceRuntime:
 
     # ── 单次检查 ────────────────────────────────────────────
 
+    def _pick_from_patch_index(self):
+        """读补丁索引并选包。返回 ``(picked_dict_or_empty, index_available)``。
+
+        ``index_available=False`` 表示索引本身拿不到/解析失败 → 调用方回退 API。
+        """
+        try:
+            opener = self.opener
+            if opener is None:
+                from urllib.request import build_opener
+                opener = build_opener()
+            resp = opener.open(PATCH_INDEX_URL, timeout=30)
+            try:
+                raw = resp.read()
+            finally:
+                try:
+                    resp.close()
+                except Exception:  # noqa: BLE001
+                    pass
+            packages = parse_index_xml(raw)
+            if not packages:
+                self.log.warn("补丁索引为空或解析失败，回退 Release API")
+                return {}, False
+            return _pick_from_index(packages, self.current_version), True
+        except Exception as exc:  # noqa: BLE001 - 索引不可达不算失败
+            self.log.warn("读取补丁索引失败：%r，回退 Release API" % (exc,))
+            return {}, False
+
     def tick(self) -> Dict[str, Any]:
         """做一次「检查 + 有必要就下载」，**绝不抛异常**（规格 §2.2）。
 
@@ -256,6 +489,36 @@ class ServiceRuntime:
                                   "version": "", "path": "", "error": ""}
         started = time.time()
         try:
+            # ① 优先走**补丁索引**（主仓库 patches/index.xml）：
+            #    .lkp 独立发布、索引固定路径；索引拿不到或没有更高版本才回退
+            #    GitHub Release API —— 避免单一通道故障导致服务"永远不更新"。
+            picked, index_ok = self._pick_from_patch_index()
+            if index_ok:
+                if not picked:
+                    result["ok"] = True
+                    self.log.info("索引中已无更高版本（当前 %s）"
+                                  % (self.current_version or "?"))
+                    return result
+                name = str(picked.get("file") or "")
+                url = str(picked.get("url") or "").strip()
+                if not url:
+                    # 索引未写 url → 用 Release latest 下载地址（主仓库公开可匿名）
+                    url = ("https://github.com/OuyangQiuliHub-CN/Lake-View/"
+                           "releases/latest/download/%s" % name)
+                self.log.info("索引命中新版本 %s（%s）"
+                              % (picked.get("version"), name))
+                asset = {"name": name, "url": url,
+                         "size": int(picked.get("size") or 0)}
+                path = self._download(asset)
+                if not path:
+                    result["error"] = "下载失败：%s" % name
+                    return result
+                result.update({"ok": True, "available": True,
+                               "version": str(picked.get("version") or ""),
+                               "path": path})
+                self._write_ready(result["version"], path, "patch-index")
+                return result
+
             from utils import auto_update
             version = self.current_version
             channel = self.channel

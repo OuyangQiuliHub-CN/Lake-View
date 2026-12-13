@@ -8,6 +8,8 @@
 # 主仓库只留 langs/*.json 作为构建输入；dist 里的 .lag 由构建生成、
 # 随安装包分发（离线可用）。
 langs/*.lag
+# 补丁包作为 Release 资产分发；索引 patches/index.xml 入库（raw 固定可读）
+patches/*.lkp
 langs/index.json
 
 # ── 构建产物 ────────────────────────────────────────────────────────

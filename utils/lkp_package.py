@@ -659,6 +659,30 @@ def discard_staged() -> bool:
     return not os.path.isdir(pending)
 
 
+def cleanup_applied_pending() -> bool:
+    """待应用更新**已经生效**（或已过时）时清掉 ``pending_update``。
+
+    由主程序启动期调用：更新器应用完并拉起新版本后，``pending_update/`` 就
+    没用了；留着会让 :func:`has_pending_update` 永远为 True，反复提示
+    「有新版本待安装」。版本号仍然**高于**当前版本时不清（那种情况是真的
+    还没应用，宁可留着）。
+
+    Returns:
+        bool: 是否发生了清理。
+    """
+    ready = read_ready()
+    version = str(ready.get("version") or "").strip()
+    current = current_version()
+    if not version or not current:
+        return False
+    if not _VERSION_RE.match(version):
+        return False
+    if _is_newer(version, current):
+        # 真的还没生效，保留
+        return False
+    return discard_staged()
+
+
 # ── 展示 ────────────────────────────────────────────────────────────
 
 

@@ -3715,6 +3715,18 @@ class LakeViewViewer(QMainWindow):
         if getattr(self, "_suppress_mica_reapply", False):
             return          # 正在做表面重建（hide→show），由调用方显式挂载
         # 自动检查更新：首次显示后 8 秒起一次后台检查（静默、失败不影响使用）
+        # 清理"已应用过"的 pending_update（新版本启动时 READY 版本 ≤ 当前版本）。
+        # 不做这一步，更新应用后 pending 会一直留着，主程序反复提示"有更新"。
+        if not getattr(self, "_pending_cleaned", False):
+            self._pending_cleaned = True
+            try:
+                from utils.lkp_package import cleanup_applied_pending
+                removed = cleanup_applied_pending()
+                if removed:
+                    _trace("已清理过期 pending_update: %r" % (removed,))
+            except Exception:  # noqa: BLE001 - 清理失败不影响启动
+                pass
+
         # 语言包自动装载：安装包只带内置简中，首次启动按系统主语言下载
         if not getattr(self, "_langpack_scheduled", False):
             self._langpack_scheduled = True
