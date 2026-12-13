@@ -1,4 +1,4 @@
 <?xml version='1.0' encoding='utf-8'?>
 <lkp-index version="1">
-  <package file="KB2612131.lkp" version="1.8.2" build="26H12" type="feature" level="optional" rollout="100" released="2026-12-13T21:13:53+08:00" sha256="bde662424e768e910c153b0ce46dff108d192328cbc5e216efb61e7c6b78ccec" size="256184882" min_app="" url="" />
+  <package file="KB2612131.lkp" version="1.8.2" build="26H12" type="feature" level="optional" rollout="100" released="2026-12-13T21:33:34+08:00" sha256="a3be9feb6dc5b7f5fbbab30621f2f39f90ec0100d7b4f85301fcb8dbb460d7cb" size="256190813" min_app="" url="" />
 </lkp-index>

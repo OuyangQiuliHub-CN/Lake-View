@@ -93,3 +93,5 @@ nul
 generated-images/
 # 构建注入的只读补丁仓库 token（绝不入库）
 utils/_patch_token.py
+# 根目录临时凭据文件（构建脚本读取后应删除）
+.patch_token
