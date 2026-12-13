@@ -81,6 +81,12 @@ class UpdateAvailableDialog(QDialog):
 
     def __init__(self, info, parent=None):
         super().__init__(parent)
+        # 窗口图标（标题栏左上角）：与主程序/更新包安装器同一套图标加载
+        try:
+            from gui.lkp_install_dialog import apply_app_icon
+            apply_app_icon(self)
+        except Exception:  # noqa: BLE001 - 图标失败不影响对话框
+            pass
         self.setWindowTitle("发现新版本")
         self.setModal(True)
         self.resize(560, 460)

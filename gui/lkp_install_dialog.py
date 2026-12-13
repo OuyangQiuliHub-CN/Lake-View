@@ -1,31 +1,40 @@
 # -*- coding: utf-8 -*-
 """Lake View 更新包安装器（``.lkp``，程序本体更新）。
 
-与 :mod:`gui.lang_pack_install`（``.lag`` 扩展包安装器）**同构**：EULA 只读框 +
-同意勾选 + 安装/取消，只有点「安装」才写文件。差别只有三处：
+界面形态：**Windows Update 风格**（用户 2026-12-13 给定版式）
 
-1. 顶部摘要行是**版本信息**：
-   ``Lake View 1.8.2（26H14）· 功能更新 · 从 1.8.1 升级 · 1234 个文件``；
-2. 中间多一个「更新日志」只读框（规格 ``docs/更新包与服务.md`` §1 安装流程
-   第 1 步要求展示更新日志）；
-3. 点「安装」不是装完就能用，而是把载荷**暂存**到
-   ``~/.lake_view/pending_update/``，然后提示「将在程序退出后应用」，
-   并提供「立即重启应用」。
+    ┌──────────────────────────────────────────────┐
+    │ [图标]  Lake View 更新                       │
+    │         KB2612131.lkp                        │
+    ├──────────────────────────────────────────────┤
+    │  ● 可安装 1.8.2                              │  ← 大字 + 状态色
+    │  版本 1.8.2 · 构建 26H12 · 功能更新           │  ← 灰字
+    │  大小 244.3 MB · 2,946 个文件                 │
+    ├──────────────────────────────────────────────┤
+    │  更新内容   [只读、可滚动]                    │
+    │  许可条款   [只读、可滚动]                    │
+    │  [ ] 我已阅读并同意上述条款                    │
+    ├──────────────────────────────────────────────┤
+    │                            [安装]  [取消]     │
+    └──────────────────────────────────────────────┘
 
-设计约定
---------
-* 本模块**只做界面与确认流程**：校验、解包、sha256 复核全在
-  :mod:`utils.lkp_package`（同一套规则被三条入口共用，不会漂移）；
-* 点「安装」时**重新校验并重新解析**（双击到点安装之间文件可能被换掉）；
-* 同版本或更低版本：明确显示「无需更新」并禁用「安装」，
-  **一个字节都不写**（规格 U03）；
-* 纯原生控件，不加 QSS（与语言包安装器一致，跟随系统样式）。
+三条设计约定（都是踩过的坑）
+----------------------------
+1. **内容永远先填**：``notes`` 与 ``EULA.txt`` 在解析成功后就写进文本框，
+   「无需更新」也照常显示——它是这个版本的说明，有参考价值。曾经因为
+   「无需更新」分支提前 return，把两个框留在空白，看起来像"包坏了"。
+2. **「无需更新」不是错误**：``validate_lkp`` 抛的 ``LkpError(no_update=True)``
+   走**正常状态**（绿色「当前已是最新」+ 单个「关闭」按钮），只有真正的
+   校验失败才用红色错误样式。
+3. **勾选只在可安装时出现**：无需更新 / 错误状态下隐藏同意行，按钮只留
+   「关闭」，不放一个永远禁用的「安装」。
 """
 from __future__ import annotations
 
 import html
 import os
 import sys
+import tempfile
 
 from gui._qt_compat import (
     QApplication,
@@ -33,8 +42,12 @@ from gui._qt_compat import (
     QDialog,
     QDialogButtonBox,
     QFont,
+    QFrame,
+    QHBoxLayout,
+    QIcon,
     QLabel,
     QMessageBox,
+    QPixmap,
     QPlainTextEdit,
     QVBoxLayout,
     QWidget,
@@ -63,23 +76,104 @@ except AttributeError:  # pragma: no cover - PyQt5 兜底
     _HORIZONTAL = Qt.Horizontal
     _NO_WRAP = QPlainTextEdit.NoWrap
     _WRAP = QPlainTextEdit.WidgetWidth
+try:  # Qt6：QFrame.Shape.HLine
+    _HLINE = QFrame.Shape.HLine
+    _SUNKEN = QFrame.Shadow.Sunken
+except AttributeError:  # pragma: no cover - PyQt5 兜底
+    _HLINE = QFrame.HLine
+    _SUNKEN = QFrame.Sunken
 
 EULA_PLACEHOLDER = lkp_package.EULA_PLACEHOLDER
 NOTES_PLACEHOLDER = "此版本未提供更新说明。"
 AGREE_TEXT = "我已阅读并同意上述条款"
-DIALOG_TITLE = "Lake View 更新包安装器"
+DIALOG_TITLE = "Lake View 更新"
 BAD_PACKAGE_TITLE = "无法安装此更新包"
 NO_UPDATE_TITLE = "无需更新"
 
+#: 状态机（界面据此切换按钮/勾选行/配色）
+STATE_INSTALLABLE = "installable"
+STATE_NO_UPDATE = "no_update"
+STATE_ERROR = "error"
+
+#: 状态色（用户指定：可安装/最新 绿，错误 红）
+COLOR_OK = "#107C10"
+COLOR_ERROR = "#C42B1C"
+COLOR_DETAIL = "#666666"
+
 READY_TEXT = ("更新包已准备就绪。\n\n"
               "程序本体文件正在使用中，无法在运行时替换；"
-              "新版本将在**程序退出后**自动应用（需要重启一次）。")
+              "新版本将在程序退出后自动应用（需要重启一次）。")
 RESTART_BUTTON = "立即重启应用"
 LATER_BUTTON = "稍后"
 
+#: 头部图标尺寸（标题栏 2 倍，够清晰又不抢戏）
+HEADER_ICON_SIZE = 40
+
+
+# ── 图标（与主程序 _load_app_icon 同一优先级链）─────────────────────
+
+
+def load_app_icon():
+    """加载多尺寸应用图标（``QIcon``）；失败返回 ``None``。
+
+    顺序（与 ``gui.lake_view._load_app_icon`` 一致）：
+
+    1. ``view_icon.ico``（Qt 的 ICO 插件保留全部尺寸，标题栏/任务栏都不糊）；
+    2. ``view_icon.png``（Ⅰ 缺失时的位图回退）；
+    3. 内嵌字节写临时 ``.ico`` 再加载（冻结包内没带图标文件时兜底）。
+
+    路径推导交给 :func:`utils.resources._get_resource_path`：**冻结时从
+    ``sys.executable`` 所在目录推导**（含 ``_internal``），开发时用仓库根，
+    绝不用 ``__file__``（PyInstaller 解包目录会随进程消失）。
+    """
+    candidates = ("view_icon.ico", "view_icon.png", "app.ico", "icon.ico")
+    try:
+        from utils.resources import _get_resource_path
+        for name in candidates:
+            path = _get_resource_path(name)
+            if not (path and os.path.exists(path)):
+                continue
+            icon = QIcon(path)
+            if not icon.isNull():
+                return icon
+    except Exception:  # noqa: BLE001 - 资源模块不可用时走内嵌兜底
+        pass
+
+    try:
+        from utils.embedded_icons import get_app_icon_data
+        raw = get_app_icon_data()
+        if raw:
+            fd, tmp = tempfile.mkstemp(suffix=".ico")
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(raw)
+                icon = QIcon(tmp)
+                if not icon.isNull():
+                    return icon
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+    except Exception:  # noqa: BLE001 - 兜底失败就当没有图标
+        pass
+    return None
+
+
+def apply_app_icon(widget) -> bool:
+    """给对话框设置窗口图标（标题栏左上角）；失败返回 False，绝不抛异常。"""
+    try:
+        icon = load_app_icon()
+        if icon is None or icon.isNull():
+            return False
+        widget.setWindowIcon(icon)
+        return True
+    except Exception:  # noqa: BLE001 - 图标失败不影响对话框可用
+        return False
+
 
 def _monospace_font() -> QFont:
-    """等宽字体（日志 / EULA 用）；取不到等宽族时退回系统默认。"""
+    """等宽字体（更新日志 / 许可条款用）；取不到等宽族时退回系统默认。"""
     font = QFont("Consolas")
     try:
         font.setStyleHint(QFont.StyleHint.Monospace)  # Qt6
@@ -97,8 +191,40 @@ def _monospace_font() -> QFont:
     return font
 
 
+def _fmt_size(value) -> str:
+    """字节 → ``244.3 MB`` / ``1.2 GB`` / ``812 KB``（一位小数）。"""
+    try:
+        size = int(value or 0)
+    except (TypeError, ValueError):
+        size = 0
+    if size <= 0:
+        return "—"
+    for unit, step in (("GB", 1024 ** 3), ("MB", 1024 ** 2), ("KB", 1024)):
+        if size >= step:
+            text = "%.1f %s" % (size / float(step), unit)
+            return text
+    return "%d B" % size
+
+
+def _detail_text(info) -> str:
+    """状态行下方的灰字详情（两行：版本信息 / 体积与文件数）。"""
+    version = str(getattr(info, "version", "") or "?")
+    build = str(getattr(info, "build_code", "") or "").strip()
+    parts = ["版本 %s" % version]
+    if build:
+        parts.append("构建 %s" % build)
+    parts.append(info.type_label())
+    current = lkp_package.current_version()
+    if current:
+        parts.append("从 %s 升级" % current)
+    head = " · ".join(parts)
+    tail_bits = ["大小 %s" % _fmt_size(info.total_size),
+                 "%s 个文件" % format(info.file_count, ",")]
+    return "%s\n%s" % (head, " · ".join(tail_bits))
+
+
 class LkpInstallerDialog(QDialog):
-    """更新包安装确认对话框（模态）。
+    """更新包安装确认对话框（模态，Windows Update 风格）。
 
     Signals:
         staged(str): 成功后携带暂存目录（``~/.lake_view/pending_update``）。
@@ -116,8 +242,10 @@ class LkpInstallerDialog(QDialog):
         """
         super().__init__(parent)
         self._path = str(path or "")
-        self._info = None           # 通过校验才有值
-        self._error = ""            # 打开时的失败原因
+        self._info = None           # 通过解析才有值
+        self._error = ""            # 失败原因 / 无需更新的原因
+        #: 当前界面状态：installable / no_update / error
+        self._state = STATE_ERROR
         #: 用户点了「立即重启应用」：调用方应在 exec() 返回后立刻退出进程，
         #: 否则独立更新器会一直等本进程释放文件锁。
         self.restart_requested = False
@@ -125,9 +253,11 @@ class LkpInstallerDialog(QDialog):
         self.staged_ok = False
         self._final_message = bool(final_message)
         self.setWindowTitle(DIALOG_TITLE)
+        # 标题栏图标（用户明确要求）：与主程序/发现新版本对话框同一套图标链
+        apply_app_icon(self)
         self.setModal(True)
-        self.resize(620, 520)
-        self.setMinimumSize(540, 420)
+        self.resize(620, 560)
+        self.setMinimumSize(560, 460)
         self._build_ui()
         self.load_package(self._path)
 
@@ -135,18 +265,37 @@ class LkpInstallerDialog(QDialog):
 
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(8)
+        root.setContentsMargins(18, 16, 18, 14)
+        root.setSpacing(10)
 
-        self.title_label = QLabel(self)
-        self.title_label.setWordWrap(True)
-        self.title_label.setTextFormat(_RICH_TEXT)
-        root.addWidget(self.title_label)
+        # ① 头部：图标 + 产品名 + 文件名
+        header = QHBoxLayout()
+        header.setSpacing(12)
+        self.icon_label = QLabel(self)
+        self.icon_label.setFixedSize(HEADER_ICON_SIZE, HEADER_ICON_SIZE)
+        icon = load_app_icon()
+        if icon is not None and not icon.isNull():
+            pixmap = icon.pixmap(HEADER_ICON_SIZE, HEADER_ICON_SIZE)
+            if isinstance(pixmap, QPixmap) and not pixmap.isNull():
+                self.icon_label.setPixmap(pixmap)
+        header.addWidget(self.icon_label)
 
+        title_box = QVBoxLayout()
+        title_box.setSpacing(2)
+        self.title_label = QLabel("Lake View 更新", self)
+        _title_font = self.title_label.font()
+        try:
+            _title_font.setPointSize(max(13, _title_font.pointSize() + 4))
+            _title_font.setBold(True)
+            self.title_label.setFont(_title_font)
+        except Exception:  # noqa: BLE001
+            pass
+        title_box.addWidget(self.title_label)
         # 文件名**原样**显示（KB2612135.lkp / 27H1.lkp 两种命名都能认出来）
         self.file_label = QLabel(self)
         self.file_label.setWordWrap(True)
-        self.file_label.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        self.file_label.setStyleSheet("QLabel{color:%s;font-size:12px;}"
+                                      % COLOR_DETAIL)
         try:
             self.file_label.setTextInteractionFlags(
                 Qt.TextInteractionFlag.TextSelectableByMouse)
@@ -155,130 +304,225 @@ class LkpInstallerDialog(QDialog):
                 self.file_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
             except Exception:  # noqa: BLE001
                 pass
-        root.addWidget(self.file_label)
+        title_box.addWidget(self.file_label)
+        header.addLayout(title_box, 1)
+        root.addLayout(header)
+        root.addWidget(self._separator())
 
-        self.meta_label = QLabel(self)
-        self.meta_label.setWordWrap(True)
-        self.meta_label.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
-        root.addWidget(self.meta_label)
+        # ② 状态：大字 + 状态色，下面两行灰字详情
+        self.status_label = QLabel("", self)
+        self.status_label.setWordWrap(True)
+        self.status_label.setTextFormat(_RICH_TEXT)
+        _status_font = self.status_label.font()
+        try:
+            _status_font.setPointSize(max(11, _status_font.pointSize() + 2))
+            _status_font.setBold(True)
+            self.status_label.setFont(_status_font)
+        except Exception:  # noqa: BLE001
+            pass
+        root.addWidget(self.status_label)
 
-        self.notes_label = QLabel("更新日志", self)
-        self.notes_label.setStyleSheet("font-weight:600;")
-        root.addWidget(self.notes_label)
+        self.detail_label = QLabel("", self)
+        self.detail_label.setWordWrap(True)
+        self.detail_label.setStyleSheet("QLabel{color:%s;font-size:12px;}"
+                                        % COLOR_DETAIL)
+        root.addWidget(self.detail_label)
+        root.addWidget(self._separator())
 
+        # ③ 更新内容 / 许可条款（两个等宽只读框，比例 1:1）
+        self.notes_title = QLabel("更新内容", self)
+        self.notes_title.setStyleSheet("font-weight:600;")
+        root.addWidget(self.notes_title)
         self.notes_view = QPlainTextEdit(self)
         self.notes_view.setReadOnly(True)
+        self.notes_view.setFont(_monospace_font())
         self.notes_view.setLineWrapMode(_WRAP)
         root.addWidget(self.notes_view, 1)
 
-        self.eula_label = QLabel("许可条款", self)
-        self.eula_label.setStyleSheet("font-weight:600;")
-        root.addWidget(self.eula_label)
-
+        self.eula_title = QLabel("许可条款", self)
+        self.eula_title.setStyleSheet("font-weight:600;")
+        root.addWidget(self.eula_title)
         self.eula_view = QPlainTextEdit(self)
         self.eula_view.setReadOnly(True)
         self.eula_view.setFont(_monospace_font())
-        self.eula_view.setLineWrapMode(_NO_WRAP)
-        root.addWidget(self.eula_view, 2)
+        self.eula_view.setLineWrapMode(_WRAP)
+        root.addWidget(self.eula_view, 1)
 
         self.agree_check = QCheckBox(AGREE_TEXT, self)
         self.agree_check.setChecked(False)  # 默认不勾：未勾时「安装」禁用
         root.addWidget(self.agree_check)
 
-        self.buttons = QDialogButtonBox(_BB.Ok | _BB.Cancel, _HORIZONTAL, self)
+        # ④ 按钮：可安装 → [安装][取消]；无需更新/错误 → [关闭]
+        self.buttons = QDialogButtonBox(
+            _BB.Ok | _BB.Cancel, _HORIZONTAL, self)
         self.install_button = self.buttons.button(_BB.Ok)
         if self.install_button is not None:
             self.install_button.setText("安装")
             self.install_button.setEnabled(False)
             # 用 lambda 吃掉 clicked 的 checked 参数（两套绑定都稳）
-            self.install_button.clicked.connect(lambda *_a: self.install())
-        cancel_button = self.buttons.button(_BB.Cancel)
-        if cancel_button is not None:
-            cancel_button.setText("取消")
+            self.install_button.clicked.connect(lambda *_a: self._on_primary_clicked())
+        self.cancel_button = self.buttons.button(_BB.Cancel)
+        if self.cancel_button is not None:
+            self.cancel_button.setText("取消")
         self.buttons.rejected.connect(self.reject)
         root.addWidget(self.buttons)
 
         self.agree_check.toggled.connect(self._on_agree_toggled)
+        self.agree_check.setVisible(False)
+
+    @staticmethod
+    def _separator() -> QFrame:
+        line = QFrame()
+        line.setFrameShape(_HLINE)
+        line.setFrameShadow(_SUNKEN)
+        return line
 
     def _on_agree_toggled(self, checked: bool) -> None:
-        """未勾选同意时「安装」禁用；包不合法时永远禁用。"""
+        """未勾选同意时「安装」禁用；包不合法/无需更新时永远禁用。"""
         if self.install_button is None:
             return
-        self.install_button.setEnabled(bool(checked) and self._info is not None)
+        self.install_button.setEnabled(
+            bool(checked) and self._state == STATE_INSTALLABLE)
+
+    def _on_primary_clicked(self) -> None:
+        """主按钮：可安装 → 安装；其它状态 → 关闭（等同取消）。"""
+        if self._state == STATE_INSTALLABLE:
+            self.install()
+        else:
+            self.reject()
 
     # ── 载入与展示 ────────────────────────────────────────────
 
     def load_package(self, path: str) -> None:
-        """解析 + 校验并展示；失败时把原因写进对话框（**不写任何文件**）。"""
+        """解析 + 校验并展示。
+
+        解析成功就**先把内容填进两个文本框**（「无需更新」也照常显示），
+        再按校验结果切状态——这样任何分支都不会留下空框。
+        """
         self._path = str(path or "")
         self._info = None
         self._error = ""
+        self._set_filename(self._path)
+        self.notes_view.setPlainText("")
+        self.eula_view.setPlainText("")
+
         try:
             info = lkp_package.read_lkp(self._path)
         except lkp_package.LkpError as exc:
-            self._show_error(str(exc))
+            self._set_state(STATE_ERROR, message=str(exc))
             return
         except Exception as exc:  # noqa: BLE001 - 打不开文件等
-            self._show_error("无法读取更新包：%r" % (exc,))
+            self._set_state(STATE_ERROR, message="无法读取更新包：%r" % (exc,))
             return
+
+        self._info = info
+        self._fill_content(info)
 
         try:
             lkp_package.validate_lkp(info)
         except lkp_package.LkpError as exc:
-            # 同版本 / 更低版本：不是「坏包」，是「不需要装」（规格 U03）
             if exc.no_update:
-                self._show_no_update(str(exc))
+                # 版本不高于当前：**正常状态**，不是错误（用户已明确要求）
+                self._set_state(STATE_NO_UPDATE, message=exc.message)
             else:
-                self._show_error(str(exc))
+                self._set_state(STATE_ERROR, message=str(exc))
             return
         except Exception as exc:  # noqa: BLE001
-            self._show_error("校验更新包失败：%r" % (exc,))
+            self._set_state(STATE_ERROR, message="校验更新包失败：%r" % (exc,))
             return
 
-        self._info = info
-        self.title_label.setText(
-            "即将安装：<b>Lake View %s</b>"
-            % html.escape(info.display_version()))
-        self.meta_label.setText(html.escape(lkp_package.describe(info)))
-        self.file_label.setText("文件：%s" % html.escape(
-            os.path.basename(str(info.path or "")) or "（未知）"))
-        notes = str(info.notes or "").strip()
+        self._set_state(STATE_INSTALLABLE)
+
+    def _set_filename(self, path: str) -> None:
+        name = os.path.basename(str(path or "")) or "（未提供路径）"
+        self.file_label.setText(html.escape(name))
+
+    def _fill_content(self, info) -> None:
+        """把 ``notes`` 与 ``EULA.txt`` 真正写进文本框（绝不写空串占位）。"""
+        notes = str(getattr(info, "notes", "") or "").strip()
         self.notes_view.setPlainText(notes or NOTES_PLACEHOLDER)
-        self.eula_view.setPlainText((info.eula or "").strip() or EULA_PLACEHOLDER)
-        self.agree_check.setEnabled(True)
-        self._on_agree_toggled(self.agree_check.isChecked())
+        eula = str(getattr(info, "eula", "") or "").strip()
+        self.eula_view.setPlainText(eula or EULA_PLACEHOLDER)
 
-    def _show_error(self, reason: str) -> None:
-        self._error = reason
-        self.title_label.setText(BAD_PACKAGE_TITLE)
-        self.file_label.setText("文件：%s" % html.escape(
-            os.path.basename(str(self._path or "")) or "（未提供路径）"))
-        self.meta_label.setText(reason)
-        self.notes_view.setPlainText("")
-        self.eula_view.setPlainText("")
-        self.agree_check.setChecked(False)
-        self.agree_check.setEnabled(False)
-        if self.install_button is not None:
-            self.install_button.setEnabled(False)
+    def _set_state(self, state: str, message: str = "") -> None:
+        """切换界面状态：状态行文案/配色、勾选行显隐、按钮文案。"""
+        self._state = state
+        if state == STATE_INSTALLABLE:
+            info = self._info
+            self.status_label.setText(
+                "● 可安装 %s" % html.escape(str(getattr(info, "version", "") or "")))
+            self.status_label.setStyleSheet("QLabel{color:%s;}" % COLOR_OK)
+            self.detail_label.setText(html.escape(_detail_text(info)))
+            self.detail_label.setVisible(True)
+            self.notes_title.setVisible(True)
+            self.notes_view.setVisible(True)
+            self.eula_title.setVisible(True)
+            self.eula_view.setVisible(True)
+            self.agree_check.setVisible(True)
+            self.agree_check.setEnabled(True)
+            self.agree_check.setChecked(False)
+            if self.install_button is not None:
+                self.install_button.setText("安装")
+                self.install_button.setEnabled(False)
+            if self.cancel_button is not None:
+                self.cancel_button.setText("取消")
+                self.cancel_button.setVisible(True)
+            return
 
-    def _show_no_update(self, reason: str) -> None:
-        """同版本或更低版本：明确说「无需更新」，不留任何可操作入口。"""
-        self._error = reason
-        self.title_label.setText(NO_UPDATE_TITLE)
-        self.file_label.setText("文件：%s" % html.escape(
-            os.path.basename(str(self._path or "")) or "（未提供路径）"))
-        self.meta_label.setText(reason + "\n当前已是最新版本，未写入任何文件。")
-        self.notes_view.setPlainText("")
-        self.eula_view.setPlainText("")
-        self.agree_check.setChecked(False)
-        self.agree_check.setEnabled(False)
+        if state == STATE_NO_UPDATE:
+            # 「无需更新」= 正常结果：绿色状态行 + 内容照常显示 + 单个「关闭」
+            self._error = message
+            current = lkp_package.current_version() or "?"
+            self.status_label.setText("● 当前已是最新（%s）" % html.escape(current))
+            self.status_label.setStyleSheet("QLabel{color:%s;}" % COLOR_OK)
+            detail = message or "目标版本不高于当前版本，无需更新。"
+            self.detail_label.setText(html.escape(detail))
+            self.detail_label.setVisible(True)
+            self._show_content(state)
+            self.agree_check.setVisible(False)
+            if self.install_button is not None:
+                self.install_button.setText("关闭")
+                self.install_button.setEnabled(True)
+            if self.cancel_button is not None:
+                self.cancel_button.setVisible(False)
+            return
+
+        # STATE_ERROR
+        self._error = message
+        self.status_label.setText("● %s" % BAD_PACKAGE_TITLE)
+        self.status_label.setStyleSheet("QLabel{color:%s;}" % COLOR_ERROR)
+        self.detail_label.setText(html.escape(message))
+        self.detail_label.setVisible(True)
+        if self._info is None:
+            self._show_content(state, keep=False)
+        else:
+            self._show_content(state)
+        self.agree_check.setVisible(False)
         if self.install_button is not None:
-            self.install_button.setEnabled(False)
+            self.install_button.setText("关闭")
+            self.install_button.setEnabled(True)
+        if self.cancel_button is not None:
+            self.cancel_button.setVisible(False)
+
+    def _show_content(self, state: str, keep: bool = True) -> None:
+        """内容区显隐；``keep=False`` 时清空（解析阶段就失败的包没内容可显示）。"""
+        visible = True
+        if not keep:
+            self.notes_view.setPlainText("")
+            self.eula_view.setPlainText("")
+            visible = False
+        self.notes_title.setVisible(visible)
+        self.notes_view.setVisible(visible)
+        self.eula_title.setVisible(visible)
+        self.eula_view.setVisible(visible)
 
     # ── 安装 ─────────────────────────────────────────────────
 
     def install(self) -> bool:
         """重新校验 → 暂存 → 提示「程序退出后应用」。成功返回 True。"""
+        if self._state != STATE_INSTALLABLE:
+            # 「无需更新」/错误状态没有安装动作（按钮此时是「关闭」）
+            return False
         # 1) 重新校验（不信双击时的结论：文件可能已被替换）
         try:
             info = lkp_package.read_lkp(self._path)
@@ -286,9 +530,11 @@ class LkpInstallerDialog(QDialog):
         except lkp_package.LkpError as exc:
             QMessageBox.warning(self, "无法安装", "%s" % exc)
             if exc.no_update:
-                self._show_no_update(str(exc))
+                if self._info is not None:
+                    self._fill_content(self._info)
+                self._set_state(STATE_NO_UPDATE, message=exc.message)
             else:
-                self._show_error(str(exc))
+                self._set_state(STATE_ERROR, message=str(exc))
             return False
         except Exception as exc:  # noqa: BLE001
             QMessageBox.warning(self, "无法安装", "无法读取更新包：%r" % (exc,))
@@ -318,12 +564,13 @@ class LkpInstallerDialog(QDialog):
 
         # 3) 提示「退出后应用」，并给「立即重启应用」
         box = QMessageBox(self)
+        apply_app_icon(box)
         try:
             box.setIcon(QMessageBox.Icon.Information)
         except AttributeError:  # pragma: no cover - PyQt5
             box.setIcon(QMessageBox.Information)
         box.setWindowTitle("已准备就绪")
-        box.setText(READY_TEXT.replace("**", ""))
+        box.setText(READY_TEXT)
         box.setInformativeText("目标版本 %s\n暂存位置：%s"
                                % (info.version, target))
         restart = box.addButton(RESTART_BUTTON, QMessageBox.ButtonRole.AcceptRole)
@@ -416,6 +663,13 @@ def run_package_installer(path: str) -> bool:
             pass
         app = QApplication(sys.argv)
         created = True
+    # 独立安装器进程：应用级图标也要设（任务栏/任务管理器分组）
+    try:
+        icon = load_app_icon()
+        if icon is not None and not icon.isNull():
+            app.setWindowIcon(icon)
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from gui.app_style import apply_global_style
     except ImportError:  # pragma: no cover - 裁剪环境兜底
