@@ -102,8 +102,7 @@ def _is_major_release(build_code: str) -> bool:
     """是否**大版本**更新（例：27H1）。
 
     判定只用两条，避免把常规副 tag（26H14）误判成大版本：
-      1. 年份大于当前年份（27 > 26）——跨年度首版；
-      2. 序号为 1（H1）——该年度第一个包。
+      **序号为 1（H1）**——该年度第一个包；其它序号一律按类型数字命名。
     2026-12-13 首版曾用「只要是 2位H数字 就是大版本」，结果 26H13/26H14
     全被当成大版本，文件名后缀变成构建号而不是类型数字。
     """
@@ -113,7 +112,9 @@ def _is_major_release(build_code: str) -> bool:
     if not match:
         return False
     year, seq = int(match.group(1)), int(match.group(2))
-    return year > (_dt.datetime.now().year % 100) or seq == 1
+    # 只认**年度首版**（H1）：27H1 是大版本，27H2 仍是常规更新。
+    # 原先还加了「年份 > 当前年」，导致 27H2 也被判成大版本（2026-12-13 修正）。
+    return seq == 1
 
 
 def _lkp_filename(version: str, build_code: str, update_type: str) -> str:
