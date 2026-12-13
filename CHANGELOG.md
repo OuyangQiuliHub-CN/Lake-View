@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-13
+
+### 变更
+
+- **语言包改为外置 JSON**（`langs/en.json`、`langs/zh_TW.json`），随安装包分发
+  - 查找顺序：`~/.lake_view/langs` → 安装目录 `_internal/langs` → 源码 `langs/`
+  - 用户可直接编辑 JSON 改译法，无需重新打包；坏文件自动跳过、退回内置表
+- **英文全量覆盖**：213 条（AST 精确提取的 178 条用户可见文本已 100% 有译文）
+  - 覆盖范围从「控件构造文本」扩展到状态栏、消息框、提示、关于页 HTML、多行整段说明
+- 繁体中文 153 条（自动转换 + 术语覆盖）
+
 ## [1.8.0] - 2026-12-13
 
 ### 新增

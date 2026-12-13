@@ -139,7 +139,10 @@ a = Analysis(
           ('image_icon.ico', '.'),
           ('web_icon.ico', '.'),
           ('error_icon.png', '.'),
-          ('stop_icon.png', '.')],
+          ('stop_icon.png', '.'),
+          # 外置语言包（简中/繁中/英文 JSON）。用户可直接改，
+          # 或放到 %USERPROFILE%\.lake_view\langs 覆盖（优先级更高）。
+          ('langs', 'langs')],
     # C 风味（Py3.8 / <3.12）的 setuptools 内置 jaraco.context 在模块顶部无条件
     # `from backports import tarfile`；PyInstaller 不会自动收集命名空间包 backports，
     # 必须显式 hiddenimport，否则冻结后启动报 ModuleNotFoundError: No module named 'backports'。

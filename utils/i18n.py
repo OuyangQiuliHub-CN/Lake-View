@@ -42,22 +42,70 @@ _current = LANG_ZH_CN
 _tables: Dict[str, Dict[str, str]] = {}
 
 
+def _lang_dirs() -> list:
+    """语言包目录查找顺序（先命中先用，全部不存在才退内置表）。
+
+    ① ``~/.lake_view/langs`` —— 用户自定义，优先级最高：想改某个译法
+       不必等发版，放一个同名 JSON 覆盖即可；
+    ② 安装目录 ``_internal/langs`` / ``langs``（PyInstaller onedir/onefile）；
+    ③ 源码树 ``langs/``（开发期）。
+    """
+    import os as _os
+    import sys as _sys
+    dirs = [_os.path.join(_os.path.expanduser("~"), ".lake_view", "langs")]
+    if getattr(_sys, "frozen", False):
+        exe_dir = _os.path.dirname(_sys.executable)
+        dirs.append(_os.path.join(exe_dir, "_internal", "langs"))
+        dirs.append(_os.path.join(exe_dir, "langs"))
+        meipass = getattr(_sys, "_MEIPASS", "")
+        if meipass:
+            dirs.append(_os.path.join(meipass, "langs"))
+    else:
+        root = _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))
+        dirs.append(_os.path.join(root, "langs"))
+    return dirs
+
+
+def _load_json_pack(code: str) -> Dict[str, str]:
+    """读 ``langs/<code>.json``；坏文件/缺字段一律返回空表（不抛异常）。"""
+    import json as _json
+    import os as _os
+    for folder in _lang_dirs():
+        path = _os.path.join(folder, "%s.json" % code)
+        try:
+            if not _os.path.isfile(path):
+                continue
+            data = _json.load(open(path, "r", encoding="utf-8"))
+            table = data.get("table") if isinstance(data, dict) else None
+            if isinstance(table, dict) and table:
+                return {str(k): str(v) for k, v in table.items()}
+        except Exception:  # noqa: BLE001 - 坏语言包跳过，继续找下一个目录
+            continue
+    return {}
+
+
 def _load_tables() -> Dict[str, Dict[str, str]]:
-    """惰性加载翻译表（模块导入时不加载，避免拖慢启动）。"""
+    """惰性加载翻译表：**外置 JSON 语言包优先**，缺失时退回内置 .py 表。
+
+    这样程序发布后仍可热修译法（用户放 JSON 到 ~/.lake_view/langs），
+    同时保证打包漏带 langs/ 时界面至少不会变成乱码或空白。
+    """
     global _tables
     if _tables:
         return _tables
-    tables: Dict[str, Dict[str, str]] = {LANG_ZH_TW: {}, LANG_EN: {}}
-    try:
-        from utils import i18n_zh_TW as tw  # type: ignore
-        tables[LANG_ZH_TW] = dict(getattr(tw, "TABLE", {}) or {})
-    except Exception:  # noqa: BLE001 - 缺表就退化为原文
-        pass
-    try:
-        from utils import i18n_en as en  # type: ignore
-        tables[LANG_EN] = dict(getattr(en, "TABLE", {}) or {})
-    except Exception:  # noqa: BLE001
-        pass
+    tables: Dict[str, Dict[str, str]] = {}
+    builtin = {LANG_ZH_TW: ("utils.i18n_zh_TW", "tw"),
+               LANG_EN: ("utils.i18n_en", "en")}
+    for code in (LANG_ZH_TW, LANG_EN):
+        table = _load_json_pack(code)
+        if not table:
+            mod_name, _ = builtin[code]
+            try:
+                mod = __import__(mod_name, fromlist=["TABLE"])
+                table = dict(getattr(mod, "TABLE", {}) or {})
+            except Exception:  # noqa: BLE001 - 退化为原文
+                table = {}
+        tables[code] = table
     _tables = tables
     return _tables
 
