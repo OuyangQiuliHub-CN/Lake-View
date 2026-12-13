@@ -1422,6 +1422,15 @@ class SettingsDialog(QDialog):
     def _on_update_checked(self, result) -> None:
         """检查结果回到主线程：刷新状态行与更新列表（规格 §7.1）。"""
         self.update_check_btn.setEnabled(True)
+        # 手动检查同样要写「上次检查」时间：原来只有自动检查写，用户点完
+        # 「立即检查更新」仍看到「上次检查：8 小时前」（2026-12-13 用户反馈）。
+        try:
+            import time as _time
+            self.config.set_last_update_check(_time.time())
+            if hasattr(self, "last_check_label"):
+                self.last_check_label.setText(self._last_check_text())
+        except Exception:  # noqa: BLE001 - 时间记录失败不影响检查结果
+            pass
         payload = result if isinstance(result, dict) else {}
         error = str(payload.get("error") or "")
         if error:
