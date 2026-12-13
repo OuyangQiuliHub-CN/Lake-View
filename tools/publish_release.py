@@ -113,6 +113,17 @@ def _preflight_release() -> int:
     return int(result.returncode)
 
 
+def _is_annual_release(build_code: str) -> bool:
+    """是否**年度更新**（``26H1`` / ``26H2`` 这类）。
+
+    用户 2026-12-13 定的发布模型：
+      * **常规更新** → 主仓库 Release **只放 `.lkp`**（累积全量补丁），不提供 exe；
+      * **年度更新**（H1/H2）→ **才**在主仓库放 **exe 安装包**（替换上一版安装包）。
+    """
+    import re as _re
+    return bool(_re.match(r"^\d{2}H[12]$", str(build_code or "").strip()))
+
+
 def main() -> int:
     # 发布前闸门：安装包不完整 / 残留旧版本包一律不发
     if _preflight_release() != 0:
@@ -169,10 +180,24 @@ def main() -> int:
     replace = os.environ.get("LAKEVIEW_RELEASE_REPLACE", "").lower() in ("1", "true", "yes")
 
     assets = []
+    from utils.version import MAJOR_VERSION as _BUILD
+    annual = _is_annual_release(_BUILD)
     exe = [os.path.join(ROOT, "setup", "release", f)
            for f in os.listdir(os.path.join(ROOT, "setup", "release"))
            if f.lower().endswith(".exe")]
-    assets.extend(exe)
+    if annual:
+        # 年度更新：提供 exe（替换上一版安装包）
+        assets.extend(exe)
+    else:
+        # 常规更新：**不上传 exe**，「仅提供安装包」= 只发 .lkp
+        print("  常规更新：不提供 exe，仅发布 .lkp")
+        for path in exe:
+            name = _norm_asset(os.path.basename(path))
+            if name in existing:
+                st_del, _ = api(op, token, "DELETE",
+                                "%s/releases/assets/%d" % (base, existing[name]))
+                print("  已移除旧 exe 资产 %s (HTTP %s)"
+                      % (os.path.basename(path), st_del))
     man = os.path.join(ROOT, "setup", "release", "manifest.json")
     if os.path.isfile(man):
         assets.append(man)
