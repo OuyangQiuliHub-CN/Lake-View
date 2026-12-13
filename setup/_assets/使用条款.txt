@@ -1,6 +1,6 @@
 ﻿Lake View 使用条款与开源许可协议
 
-版本 1.8.2（26H12）
+版本 1.8.3（26H12）
 版权所有 (c) 2026 OuyangQiuli。
 
 本软件采用 **GNU Affero General Public License v3 or later（AGPL-3.0-or-later）**
