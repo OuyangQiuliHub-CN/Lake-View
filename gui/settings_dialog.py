@@ -245,7 +245,20 @@ class SettingsDialog(QDialog):
         self._connect_setting_signals()
         self.setWindowTitle("设置")
         self.setMinimumSize(520, 460)
-        self.resize(560, 520)
+        # ⚠️ 尺寸必须在 **show 之前**定稿。
+        #    原来是硬编码 resize(560, 520)，而布局真实尺寸只有约 533x505：
+        #    首帧按 560x520 画（底部按钮在 y≈355），showEvent 里再 adjustSize
+        #    缩到 533x505（按钮跳到 y≈315）→ DWM 没清首帧 → 用户看到**两组**
+        #    「确定/取消/应用」，挪一下窗口才消失（2026-12-13 截图实测）。
+        #    这里先 adjustSize() 取真实尺寸、兜住 minimumSize，再 setFixedSize，
+        #    首帧即为最终尺寸，不存在"重排帧"，残影从根上消失。
+        try:
+            self.adjustSize()
+            self.resize(max(self.size().width(), 520),
+                        max(self.size().height(), 460))
+            self.setFixedSize(self.size())
+        except Exception:  # noqa: BLE001 - 尺寸失败退化为原来的固定尺寸
+            self.resize(560, 520)
         # **不设任何样式表**：空 QSS 也会让 Qt 挂上 QStyleSheetStyle 接管绘制，
         # 观感就偏离系统默认了。分组框的边框用 QGroupBox.setFlat(True) 处理
         # （原生方式，不影响布局）。
@@ -314,6 +327,14 @@ class SettingsDialog(QDialog):
         if not getattr(self, "_size_locked", False):
             self._size_locked = True
             try:
+                # ⚠️ **必须先 adjustSize()**：此刻 self.size() 还是 Windows 给
+                #    QDialog 的默认尺寸（640x480），布局算出的真实内容只有
+                #    ~560x370。直接 setFixedSize(self.size()) 会把窗口锁成
+                #    480 高 —— 内容在上方、底部留 ~110px 空白，随后 Qt 重排，
+                #    底部按钮从 y≈355 跳到 y≈315；DWM 没清首帧，于是看到
+                #    **两组「确定/取消/应用」**（截图实测，挪窗口才消失）。
+                #    adjustSize() 让窗口一次就到真实尺寸，从根上消除"重排帧"。
+                self.adjustSize()
                 self.setFixedSize(self.size())
             except Exception:  # noqa: BLE001
                 pass
@@ -334,10 +355,18 @@ class SettingsDialog(QDialog):
         失败**静默**——清理残影是体验优化，不能影响设置页使用。
         """
         try:
+            import ctypes
             for widget in self.findChildren(QWidget):
                 widget.update()
             self.update()
             self.repaint()
+            # 仅 repaint() 不够：非客户区/阴影由 DWM 单独合成，Qt 重绘不会
+            # 让它重交 surface。SWP_FRAMECHANGED 强制重算窗口 frame，DWM 随之
+            # 整块重新合成 —— 与"手动拖动窗口"效果等价（拖动后残影必消失）。
+            hwnd = int(self.winId())
+            ctypes.windll.user32.SetWindowPos(
+                hwnd, 0, 0, 0, 0, 0,
+                0x0002 | 0x0001 | 0x0004 | 0x0020)  # NOMOVE|NOSIZE|NOZORDER|FRAMECHANGED
         except Exception:  # noqa: BLE001
             pass
 
