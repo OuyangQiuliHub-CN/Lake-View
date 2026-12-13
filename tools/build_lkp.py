@@ -62,10 +62,14 @@ def _version() -> tuple:
 
 
 def _is_major_release(build_code: str) -> bool:
-    """年度更新（H1）→ 文件名用它本身，不加 KB 前缀。"""
+    """年度更新判定：``H`` 后的数字是**月份**，``H1`` 即每年 1 月。
+
+    用户 2026-12-13 规则：``27H1`` = 2027 年 1 月，年度包文件名直接用构建号
+    （``27H1.lkp``，不带 KB）；其余月份走常规 ``KB<年><月日><类型>.lkp``。
+    """
     import re
-    match = re.match(r"^\d{2}H(\d{1,2})$", str(build_code or ""))
-    return bool(match) and int(match.group(1)) == 1
+    match = re.match(r"^(\d{2})H(\d{1,2})$", str(build_code or ""))
+    return bool(match) and int(match.group(2)) == 1
 
 
 def _lkp_filename(version: str, build_code: str, update_type: str) -> str:

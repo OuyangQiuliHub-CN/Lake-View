@@ -1,8 +1,8 @@
 {
  "files": {
   "_internal/CHANGELOG.md": {
-   "sha256": "f0f16d3aacee44fd181577fda529ccc0570869431f0c68ebc0c2cefdb3b21350",
-   "size": 26406
+   "sha256": "7f1f37a38d7cf54442a95acb26020ab01e4a56ff59b255dff7d0d6bf1525bec9",
+   "size": 26427
   },
   "_internal/PIL/_avif.cp314-win_amd64.pyd": {
    "sha256": "5a11e1e5a381572355e3ecbcf65ff5a9f4a9876f65c7264a530a3b4d08fbe9e6",
@@ -11629,7 +11629,7 @@
    "size": 22600
   },
   "_internal/base_library.zip": {
-   "sha256": "a7d7d22cd04e50b52eefcf6e5c82ad5ff5aa97a1e3313af6c67557ffb5720543",
+   "sha256": "02583db7614fdbdc1f488b2ba08d98f049a99a8798f9233430c0595a3b573a39",
    "size": 1394319
   },
   "_internal/error_icon.png": {
@@ -11777,8 +11777,8 @@
    "size": 13376
   },
   "view.exe": {
-   "sha256": "31409fdedfd0902469fbbe974144fb9473c8b322f55784319bf417aa0d8e6f44",
-   "size": 5503958
+   "sha256": "7e4012e087e5902ce3d6fa4d5686a6dac8fa7923303d499bcb324a12512ef029",
+   "size": 5504223
   }
  },
  "version": "1.8.2"
