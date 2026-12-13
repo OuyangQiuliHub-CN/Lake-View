@@ -213,25 +213,11 @@ class SettingsDialog(QDialog):
 
     def __init__(self, viewer: QWidget, parent: Optional[QWidget] = None):
         super().__init__(parent)
-        # 强制**不透明逐帧绘制**——治「底部两组确定/取消/应用」的残影。
-        #
-        # 依据（2026-12-13 ui_trace.log 实测）：用户复现时 SettingsDialog 只
-        # 创建 1 次、_show_settings 只进入 1 次、锁拦截 0 次、顶层窗口 1 个。
-        # 控件层与逻辑层都没有第二个按钮框，所以那是**合成层旧帧没清**：
-        # 主窗口挂着 Acrylic/Mica，QDialog 作为 owned window 进入同一合成链，
-        # 走系统背景/半透明时按钮区会留下上一帧。
-        # WA_OpaquePaintEvent 让 Qt 每帧把客户区填满，不再依赖系统清帧。
-        try:
-            from gui._qt_compat import Qt as _Qt
-            _wa = (getattr(_Qt.WidgetAttribute, "WA_OpaquePaintEvent", None)
-                   if hasattr(_Qt, "WidgetAttribute")
-                   else getattr(_Qt, "WA_OpaquePaintEvent", None))
-            if _wa is not None:
-                self.setAttribute(_wa, True)
-            self.setAutoFillBackground(True)
-        except Exception:  # noqa: BLE001 - 属性失败不阻断界面
-            pass
-
+        # ⚠️ 不要给本对话框设 WA_OpaquePaintEvent / autoFillBackground：
+        #    2026-12-13 曾这样治「两组按钮」，结果根窗口画成不透明白底、
+        #    tabs 内部仍透明 → 出现白边 + 桌面图案透出，且 showEvent 里的
+        #    setFixedSize 按旧尺寸锁死，底部「确定/取消」被挤出可视区。
+        #    残影改用下面 showEvent 的「显示后强制重绘」处理。
         self.viewer = viewer
         self.config = getattr(viewer, "config", None) or AppConfig()
         self._assoc_checks: Dict[str, QCheckBox] = {}
@@ -332,6 +318,28 @@ class SettingsDialog(QDialog):
             except Exception:  # noqa: BLE001
                 pass
         QTimer.singleShot(0, self._center_on_parent)
+        # 清首次显示的旧帧（DWM 合成残影）：
+        # 现象（2026-12-13 实测）：首次显示时底部出现**两组**「确定/取消/应用」，
+        # **拖动窗口即消失**；ui_trace.log 证明只有 1 个实例、0 次重入、1 个顶层
+        # 窗口 → 是透明 owned window 的上一帧没被 DWM 清掉，不是控件重复。
+        # 显示后（布局已定）主动把整窗与所有子控件重绘一次即可，无需改绘制属性。
+        QTimer.singleShot(40, self._clear_first_frame_ghost)
+
+    def _clear_first_frame_ghost(self) -> None:
+        """强制整窗重绘，清掉首次显示残留的旧帧（按钮区「两组」的成因）。
+
+        为什么只 update() 不够：透明窗口在 DWM 里由独立合成层承载，
+        Qt 认为"没有变化"时不会重新提交 surface；必须 repaint() 走同步
+        绘制，再把每个子控件标记为脏，合成层才会整块重交。
+        失败**静默**——清理残影是体验优化，不能影响设置页使用。
+        """
+        try:
+            for widget in self.findChildren(QWidget):
+                widget.update()
+            self.update()
+            self.repaint()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _center_on_parent(self) -> None:
         """把对话框对齐到父窗口中心，并夹取进屏幕可用区域。"""
