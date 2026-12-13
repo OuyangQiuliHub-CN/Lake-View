@@ -9,7 +9,7 @@
 
 ---
 
-## 💬 写在前面
+## 写在前面
 
 这款产品源于一个临时想法，前后打磨了大约一年，如今终于要向公众面世了。
 它基于 **Python** 开发，以 **AGPL 协议**开源发布。这是我**第一次使用 GitHub**，
@@ -34,7 +34,7 @@
 
 ---
 
-## 📌 关于本项目
+## 关于本项目
 
 **这是一个持续维护的开源项目。**
 
@@ -50,7 +50,7 @@
 
 ---
 
-## ✨ 功能特性
+## 功能特性
 
 ### 文档
 
@@ -81,7 +81,7 @@
 
 ---
 
-## 📋 系统要求
+## 系统要求
 
 | 项 | 要求 |
 |---|---|
@@ -93,7 +93,7 @@
 
 ---
 
-## 📥 安装
+## 安装
 
 从 [Releases](https://github.com/OuyangQiuliHub-CN/Lake-View/releases) 下载：
 
@@ -105,7 +105,7 @@
 
 ---
 
-## 🛠 从源码构建
+## 从源码构建
 
 ```bash
 git clone https://github.com/OuyangQiuliHub-CN/Lake-View.git
@@ -148,7 +148,7 @@ hiddenimport 与图标）。构建前需清理全部旧产物与缓存（`build.
 
 ---
 
-## 🗂 项目结构
+## 项目结构
 
 ```
 Lake-View/
@@ -194,7 +194,7 @@ Lake-View/
 
 ---
 
-## 📄 许可
+## 许可
 
 本项目采用 **GNU Affero General Public License v3 or later**（AGPL-3.0-or-later），
 详见 [`LICENSE`](LICENSE)。
@@ -203,18 +203,18 @@ Lake-View/
 > 互不兼容**，Qt 绑定选用 Qt 官方的 **PySide6**（LGPL-3.0）而非 PyQt6（GPL-3.0-only），
 > 以保证整个作品能在单一 copyleft 许可下合规分发。
 >
-> 完整的第三方组件清单、版本与许可见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)，
+> 完整的第三方组件清单、版本与许可，见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)，
 > 该文件随安装包一同分发。
 
 ---
 
-## 📄 更新日志
+## 更新日志
 
-见 [`CHANGELOG.md`](CHANGELOG.md)。
+见 Release 页。
 
 ---
 
-## 🤝 参与贡献
+## 参与贡献
 
 这是我的第一个完整项目，很高兴与大家一起把它打磨得更好。
 
@@ -222,6 +222,6 @@ Lake-View/
 - 提建议：功能、交互、视觉都欢迎
 - 提交代码：请先阅读 `LICENSE` 与 `CONTRIBUTING` 约定（提交即表示同意以 AGPL-3.0 授权）
 
-## 📬 联系方式
+## 我的联系方式
 
 ouyang_developer2018@outlook.com
