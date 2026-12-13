@@ -1025,6 +1025,15 @@ class SettingsDialog(QDialog):
         self.update_channel_combo.addItem("测试版（Beta）", "beta")
         idx = 1 if self.config.is_update_channel() == "beta" else 0
         self.update_channel_combo.setCurrentIndex(idx)
+
+        # 启动后自动检查更新（默认开；关掉后只能手动「立即检查更新」）
+        self.auto_check_check = QCheckBox("启动时自动检查更新", group)
+        self.auto_check_check.setToolTip(
+            "启动后 8 秒在后台检查一次，之后每 24 小时最多一次；"
+            "发现新版本只在状态栏提示，不会自动下载安装包。")
+        self.auto_check_check.setChecked(self.config.is_auto_check_update())
+        self.auto_check_check.toggled.connect(self._on_setting_changed)
+        group.layout().addWidget(self.auto_check_check)
         g_layout.addWidget(self.update_channel_combo)
         ch_hint = QLabel(
             "正式版经过完整验证；测试版包含新功能与修复，可能存在未知问题。",
@@ -1309,6 +1318,10 @@ class SettingsDialog(QDialog):
                 self.update_proxy_user_edit.text())
             self.config.set_update_proxy_password(
                 self.update_proxy_pass_edit.text())
+            try:
+                self.config.set_auto_check_update(self.auto_check_check.isChecked())
+            except Exception:  # noqa: BLE001 - 老配置无此控件时忽略
+                pass
         except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
             _log("保存更新设置失败: %r" % (exc,))
 

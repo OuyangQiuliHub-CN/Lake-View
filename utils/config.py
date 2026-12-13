@@ -306,6 +306,34 @@ class AppConfig:
     # （双通道检查、逐文件 sha256 差异计划、独立更新器进程），
     # 这里只补配置读写与代理 URL 拼装，供设置页「更新」页签使用。
 
+    # ── 自动检查更新（启动后后台静默检查）──────────────────────────
+    def is_auto_check_update(self) -> bool:
+        """是否在启动后自动检查更新（默认 True）。"""
+        return bool(self._config.get("auto_check_update", True))
+
+    def set_auto_check_update(self, enabled: bool) -> None:
+        self._config["auto_check_update"] = bool(enabled)
+        self._save_config()
+
+    def get_update_check_interval_hours(self) -> int:
+        """自动检查间隔（小时，默认 24；下限 1，避免每启动一次都联网）。"""
+        try:
+            value = int(self._config.get("update_check_interval_hours", 24))
+        except (TypeError, ValueError):
+            value = 24
+        return max(1, value)
+
+    def get_last_update_check(self) -> float:
+        """上次自动检查的时间戳（秒）；0 表示从未检查。"""
+        try:
+            return float(self._config.get("last_update_check", 0) or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def set_last_update_check(self, timestamp: float) -> None:
+        self._config["last_update_check"] = float(timestamp)
+        self._save_config()
+
     def is_update_channel(self) -> str:
         """更新通道：``"release"``（正式版，默认）或 ``"beta"``（测试版）。"""
         value = str(self._config.get("update_channel", "release") or "release")

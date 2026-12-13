@@ -194,13 +194,9 @@ def main() -> int:
         _validate(code, table)
         path = _write_lag(code, table, OUT_DIR)
         built.append((code, path, len(table)))
-        # 回写主仓库 langs/：作为 **1.8.2 的兼容快照**（那版的在线获取读的是
-        # 主仓库 raw）。1.8.3+ 读独立仓库 Lake-View-LangPacks，那边是权威源；
-        # 发布时把这份同步过去即可。
-        with open(path, "rb") as fh:
-            blob = fh.read()
-        with open(os.path.join(SRC_DIR, os.path.basename(path)), "wb") as fh:
-            fh.write(blob)
+        # ⚠️ **不回写主仓库 langs/**：语言包分发物归独立仓库
+        #    Lake-View-LangPacks（主程序从那里在线获取）。主仓库只保留
+        #    langs/*.json 构建输入；.lag 只进 build_trash 与 dist（随安装包）。
         print("  %-6s %6d 条  %7.1f KB  %s" % (
             code, len(table), os.path.getsize(path) / 1024.0,
             os.path.relpath(path, ROOT)))

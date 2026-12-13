@@ -1171,13 +1171,7 @@ class LakeViewViewer(QMainWindow):
         # 放映菜单（PPT 式全屏放映）
         slideshow_menu = menubar.addMenu("放映")
 
-        # 「帮助」菜单：目前只放「检查更新…」，入口打开设置页的「更新」页签。
-        # 更新逻辑本身在 settings_dialog / auto_update / updater 里，
-        # 这里只做入口，避免菜单层再复制一份检查流程。
-        help_menu = menubar.addMenu("帮助")
-        self.check_update_action = QAction("检查更新…", self)
-        self.check_update_action.triggered.connect(self._open_settings_update)
-        help_menu.addAction(self.check_update_action)
+        # 「帮助」菜单已按需求移除（更新入口在 设置 → 更新，关于在 设置 → 关于）。
         
         self.slideshow_action = QAction("开始放映", self)
         self.slideshow_action.setShortcut(QKeySequence("F5"))
@@ -1592,6 +1586,46 @@ class LakeViewViewer(QMainWindow):
         from gui.print_page import PrintPage
         dlg = PrintPage(self.pdf_renderer, self.current_page, self, self.config)
         dlg.exec()
+
+    def _auto_check_update(self) -> None:
+        """启动后自动检查更新：遵守间隔、后台线程、失败静默（设置 → 更新 可关）。
+
+        为什么不在这里下载：安装包 166 MB，自动下载会占满带宽且用户可能正在
+        看文档；发现新版本只在状态栏提示，由用户决定何时去「设置 → 更新」。
+        """
+        try:
+            import time
+            from utils.config import AppConfig
+            cfg = AppConfig()
+            if not cfg.is_auto_check_update():
+                return
+            now = time.time()
+            last = cfg.get_last_update_check()
+            interval = cfg.get_update_check_interval_hours() * 3600
+            if last and (now - last) < interval:
+                return
+            # 先记录时间：网络失败时不要每次启动都重试，等下一个间隔
+            cfg.set_last_update_check(now)
+            from utils.version import VERSION_STRING
+            from gui.settings_dialog import _UpdateCheckThread
+            thread = _UpdateCheckThread(
+                VERSION_STRING, cfg.is_update_channel(),
+                cfg.build_update_proxy_url(), self)
+            thread.done.connect(self._on_auto_update_result)
+            # 必须持有引用：QThread 被 GC 会直接崩溃（"QThread: Destroyed while thread is still running"）
+            self._auto_update_thread = thread
+            thread.start()
+        except Exception:  # noqa: BLE001 - 自动检查绝不影响启动
+            pass
+
+    def _on_auto_update_result(self, info) -> None:
+        """自动检查结果：有更新只提示，不打断当前操作。"""
+        try:
+            if info is not None and getattr(info, "available", False):
+                self._set_status("发现新版本 %s — 设置 → 更新"
+                                 % getattr(info, "latest_version", ""))
+        except Exception:  # noqa: BLE001
+            pass
 
     def _open_settings_update(self):
         """打开设置对话框并直接切到「更新」页签（帮助菜单「检查更新…」）。
@@ -3553,6 +3587,19 @@ class LakeViewViewer(QMainWindow):
         self._mica_surface_shown = True
         if getattr(self, "_suppress_mica_reapply", False):
             return          # 正在做表面重建（hide→show），由调用方显式挂载
+        # 自动检查更新：首次显示后 8 秒起一次后台检查（静默、失败不影响使用）
+        if not getattr(self, "_auto_update_scheduled", False):
+            self._auto_update_scheduled = True
+            try:
+                from PySide6.QtCore import QTimer as _Timer
+                _Timer.singleShot(8000, self._auto_check_update)
+            except Exception:  # noqa: BLE001 - PyQt5 环境同样有 QTimer，失败只是不自动查
+                try:
+                    from PyQt5.QtCore import QTimer as _Timer5
+                    _Timer5.singleShot(8000, self._auto_check_update)
+                except Exception:
+                    pass
+
         # 多语言：界面构建完毕、窗口已显示后统一替换静态 UI 文本。
         # 必须放在 showEvent（不是 __init__）：菜单/工具栏/页签都已创建，
         # 且此时控件未释放。简体中文是源语言，函数内部会直接返回。
