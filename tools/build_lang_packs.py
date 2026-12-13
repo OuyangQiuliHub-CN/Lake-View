@@ -194,9 +194,9 @@ def main() -> int:
         _validate(code, table)
         path = _write_lag(code, table, OUT_DIR)
         built.append((code, path, len(table)))
-        # 同时落一份到 langs/：设置页「从 GitHub 获取…」直接读
-        # raw.githubusercontent.com/<owner>/<repo>/main/langs/<file>，
-        # 不入库就下载不到。字节与 build_trash 里那份完全一致（确定性写入）。
+        # 回写主仓库 langs/：作为 **1.8.2 的兼容快照**（那版的在线获取读的是
+        # 主仓库 raw）。1.8.3+ 读独立仓库 Lake-View-LangPacks，那边是权威源；
+        # 发布时把这份同步过去即可。
         with open(path, "rb") as fh:
             blob = fh.read()
         with open(os.path.join(SRC_DIR, os.path.basename(path)), "wb") as fh:

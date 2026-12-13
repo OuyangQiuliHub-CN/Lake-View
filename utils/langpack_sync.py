@@ -36,8 +36,11 @@ from typing import Dict, List, Optional
 from urllib.parse import quote
 
 #: 索引与包体地址（规格 §11）
+#: 语言包独立仓库：改译法、加语言都不必重新发布主程序。
+#: 独立成库的理由：语言包是 KB 级数据，跟主程序的发布节奏（166 MB 安装包）
+#: 完全不该绑在一起；贡献者提 PR 也只改这个仓库，不需要碰主程序代码。
 GITHUB_RAW_BASE = (
-    "https://raw.githubusercontent.com/OuyangQiuliHub-CN/Lake-View/main/langs/")
+    "https://raw.githubusercontent.com/OuyangQiuliHub-CN/Lake-View-LangPacks/main/")
 INDEX_URL = GITHUB_RAW_BASE + "index.json"
 
 DEFAULT_TIMEOUT = 30.0

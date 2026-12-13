@@ -6,8 +6,8 @@
    "code": "zh-CN",
    "file": "zh-CN.lag",
    "name": "简体中文",
-   "sha256": "677fca4d7d0cbf8ddf11be341fb1d499aeda32d0f993ed8a639308db3d7b0c8d",
-   "size": 879,
+   "sha256": "78d3d2d6a512bacd119b9a0123bade3acb493a9d5a8601027fb42e759497d5dc",
+   "size": 867,
    "version": "1.0"
   },
   {
@@ -15,8 +15,8 @@
    "code": "zh-TW",
    "file": "zh-TW.lag",
    "name": "繁體中文",
-   "sha256": "3647d6481fb84f19deb63ba5ab51220dd5abd4cd32e2531a0a3c6b3f443c1fef",
-   "size": 6613,
+   "sha256": "7fddd1230238184477d11011cf800d977c4ccdc0dbf71359fcf926b136598f01",
+   "size": 6485,
    "version": "1.0"
   },
   {
@@ -24,8 +24,8 @@
    "code": "en-US",
    "file": "en-US.lag",
    "name": "English (US)",
-   "sha256": "b6b34fe23f867be27dd59b1b163975937b85614cc6088a91c695c3986ad52a37",
-   "size": 8604,
+   "sha256": "f16280270b967622b70dbcc868a140044f7dd7d9a62173fe416fd490b37db35f",
+   "size": 8429,
    "version": "1.0"
   },
   {
@@ -33,8 +33,8 @@
    "code": "en-GB",
    "file": "en-GB.lag",
    "name": "English (UK)",
-   "sha256": "612c6a90698e4e7416b8538f6a2b7947ba0086a1fc41da72a10220eced3eea70",
-   "size": 8605,
+   "sha256": "d49bc150567bc0a4fc4ed6b53635b7ab587d87c588377976520d54578f068c58",
+   "size": 8427,
    "version": "1.0"
   }
  ]
