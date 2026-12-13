@@ -357,6 +357,30 @@ class AppConfig:
             value = 24
         return max(1, value)
 
+    # ── 后台更新服务（Lvus）──────────────────────────────────────────
+    # 服务本体在 utils/update_service.py，安装/卸载只由 LakeViewInstaller.iss
+    # 负责；这里只存「多久查一次」这一个参数。
+    def get_update_service_interval_hours(self) -> int:
+        """``Lvus`` 后台服务的检查间隔（小时）。
+
+        默认 **6**；下限 1（避免空转刷 API 被限流），上限 168（一周，
+        再长就等于关掉了）。
+        """
+        try:
+            value = int(self._config.get("update_service_interval_hours", 6))
+        except (TypeError, ValueError):
+            value = 6
+        return max(1, min(168, value))
+
+    def set_update_service_interval_hours(self, hours) -> None:
+        """写入后台服务检查间隔（夹到 1–168，留给设置页接线用）。"""
+        try:
+            value = int(hours)
+        except (TypeError, ValueError):
+            value = 6
+        self._config["update_service_interval_hours"] = max(1, min(168, value))
+        self._save_config()
+
     def get_last_update_check(self) -> float:
         """上次自动检查的时间戳（秒）；0 表示从未检查。"""
         try:

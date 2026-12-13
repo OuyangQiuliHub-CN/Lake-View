@@ -76,6 +76,45 @@ def _collect() -> list:
     return items
 
 
+#: 补丁包文件名类型标识（用户 2026-12-13 定义）：
+#:   KB + 年份 + 发布时间 + 类型数字
+#:   功能更新 = 可被 1 整除的数（取 1）
+#:   质量更新 = 可被 5 整除的数（取 5）
+#:   安全更新 = 可被 4 整除的数（取 4）
+#:   大版本更新 = 形如 27H1（年份 + H + 序号），不带数字标识
+#:
+#: ⚠️ 整除集合会重叠（20 同时被 1/4/5 整除），所以这里给**固定标识值**，
+#:   而不是用发布序号去整除判断 —— 否则同一个包会同时属于三种类型。
+#:   优先级：安全 > 质量 > 功能（越具体越优先）。
+_TYPE_CODE = {
+    "security": "4",     # 安全更新
+    "quality": "5",      # 质量更新
+    "feature": "1",      # 功能更新
+    "hotfix": "1",       # 热修复按功能更新归类（用户未单列）
+    "supplement": "1",   # 补充更新同上
+}
+
+#: 大版本号形如 27H1 / 26H13 —— 出现即视为大版本更新，文件名尾部用它本身
+_MAJOR_RE = r"^\d{2}H\d{1,2}$"
+
+
+def _lkp_filename(version: str, build_code: str, update_type: str) -> str:
+    """按规则生成补丁包文件名：``KB<YY><MMDD><类型>.lkp``。
+
+    大版本（构建号为 27H1 这类）→ ``KB<YY><MMDD>27H1.lkp``。
+    """
+    import datetime as _dt
+    import re as _re
+    now = _dt.datetime.now()
+    stamp = "%02d%02d%02d" % (now.year % 100, now.month, now.day)
+    kind = str(update_type or "feature").strip().lower()
+    if _re.match(_MAJOR_RE, str(build_code or "")):
+        suffix = str(build_code)
+    else:
+        suffix = _TYPE_CODE.get(kind, "1")
+    return "KB%s%s.lkp" % (stamp, suffix)
+
+
 def main() -> int:
     version, build_code = _version()
     if not os.path.isdir(DIST):
@@ -117,7 +156,7 @@ def main() -> int:
     }
 
     os.makedirs(OUT_DIR, exist_ok=True)
-    target = os.path.join(OUT_DIR, "LakeView_%s.lkp" % version)
+    target = os.path.join(OUT_DIR, _lkp_filename(version, build_code, update_type))
     tmp = target + ".tmp"
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         def _put(name: str, data: bytes) -> None:
