@@ -221,6 +221,16 @@ def main() -> int:
         pass
     if latest_lkp:
         assets.append(latest_lkp)
+    # 去重：patches/ 与 setup/release/ 放的是同一份 .lkp，直接上传会 422 already_exists
+    _seen = set()
+    _dedup = []
+    for _path in assets:
+        _key = _norm_asset(os.path.basename(_path))
+        if _key in _seen:
+            continue
+        _seen.add(_key)
+        _dedup.append(_path)
+    assets = _dedup
 
     for path in assets:
         name = os.path.basename(path)

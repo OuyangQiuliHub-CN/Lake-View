@@ -1742,7 +1742,12 @@ class SettingsDialog(QDialog):
             self._last_channel = "beta"
             QMessageBox.information(self, BETA_OK_TITLE, BETA_OK_TEXT)
         else:
-            # 切回 release：降风险方向，不需要确认
+            # 切回 release：降风险方向，不需要确认，直接落盘
+            # （与「继续切换到 beta」对称，避免界面 release 而配置仍是 beta）
+            try:
+                self.config.set_update_channel(new_channel)
+            except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
+                _log("写回正式版频道失败: %r" % (exc,))
             self._last_channel = new_channel
         self._on_setting_changed()
 

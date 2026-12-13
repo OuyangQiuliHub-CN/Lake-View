@@ -267,6 +267,8 @@ def _write_index(target: str, version: str, build_code: str, update_type: str,
         "released": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "sha256": _sha256_of(target),
         "size": str(os.path.getsize(target)),
+        # 最低程序版本：低于它的客户端应显示「需要更高程序版本」而不是硬装
+        "min_app": os.environ.get("LAKEVIEW_MIN_APP", ""),
         "url": os.environ.get("LAKEVIEW_PATCH_URL", ""),
     }
     records = [r for r in records
