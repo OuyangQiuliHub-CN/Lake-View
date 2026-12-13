@@ -379,18 +379,26 @@ class AppConfig:
         self._config["view_blur_transparent"] = bool(enabled)
         self._save_config()
 
-    # ── 界面语言（简体中文 / 繁體中文 / English）──────────────
+    # ── 界面语言（BCP-47：zh-CN / zh-TW / en-US / ja-JP …）──────
     # 翻译采用「词典 + 控件树遍历」（见 utils/i18n.py），切换后需重启生效。
+    # 语言包可无限扩展（规格 v2 §0），因此这里**不再白名单**：任意合法
+    # BCP-47 代码都接受，只是读到时统一归一化（旧配置里的 zh_CN 自动变 zh-CN）。
 
     def get_ui_language(self) -> str:
-        """界面语言代码：``zh_CN``（默认）/ ``zh_TW`` / ``en``。"""
-        value = str(self._config.get("ui_language", "zh_CN") or "zh_CN")
-        return value if value in ("zh_CN", "zh_TW", "en") else "zh_CN"
+        """界面语言代码（BCP-47 归一化后）；默认 ``zh-CN``。"""
+        raw = str(self._config.get("ui_language", "zh-CN") or "zh-CN")
+        try:
+            from utils.lang_pack import normalize_code
+            return normalize_code(raw) or "zh-CN"
+        except Exception:  # noqa: BLE001 - 极早期导入失败按旧值兜底
+            return "zh-CN"
 
     def set_ui_language(self, code: str) -> None:
-        value = str(code or "zh_CN")
-        if value not in ("zh_CN", "zh_TW", "en"):
-            value = "zh_CN"
+        try:
+            from utils.lang_pack import normalize_code
+            value = normalize_code(code) or "zh-CN"
+        except Exception:  # noqa: BLE001
+            value = str(code or "zh-CN")
         self._config["ui_language"] = value
         self._save_config()
 

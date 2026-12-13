@@ -43,6 +43,18 @@ MANIFEST_NAME = "manifest.json"
 TABLE_NAME = "lang.json"
 EULA_NAME = "EULA.txt"
 
+#: 兼容期只读兜底：无 manifest 的裸 JSON（规格 §2 第 4 条）。
+#: 源码树/旧安装目录里仍有 ``langs/zh_TW.json``、``langs/en.json``。
+LEGACY_JSON_EXT = ".json"
+LEGACY_JSON_STEMS = {
+    "zh-CN": ("zh_CN", "zh-cn"),
+    "zh-TW": ("zh_TW", "zh-tw"),
+    "en-US": ("en", "en_US", "en-us"),
+}
+#: 旧 JSON 没有 manifest.name，列表里用这套固定显示名（其余 code 用文件里的
+#: ``language`` 字段兜底）
+LEGACY_DISPLAY_NAMES = {"zh-CN": "简体中文", "zh-TW": "繁體中文", "en-US": "English"}
+
 BUILTIN_ZH_CN = "zh-CN"
 BUILTIN_ZH_CN_NAME = "简体中文"
 
@@ -94,6 +106,74 @@ def is_valid_code(code: str) -> bool:
     if not (2 <= len(text) <= 20):
         return False
     return bool(_CODE_RE.match(text)) and bool(normalize_code(text))
+
+
+def find_legacy_json(folder: str, code: str) -> str:
+    """在目录里找同 code 的旧版裸 JSON（``zh_TW.json`` / ``en.json``）。
+
+    旧文件没有 manifest，code 从文件名反推（``en`` → ``en-US``）。
+    只读兜底用——规格 §2 第 4 条：**不再提供导入**。
+    """
+    norm = normalize_code(code)
+    if not norm:
+        return ""
+    stems = [norm] + list(LEGACY_JSON_STEMS.get(norm, ()))
+    for stem in stems:
+        path = os.path.join(folder, stem + LEGACY_JSON_EXT)
+        try:
+            if os.path.isfile(path):
+                return path
+        except OSError:
+            return ""
+    # 大小写不敏感兜底（Windows 实际不区分，开发机可能区分）
+    want = {s.lower() for s in stems}
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return ""
+    for fname in names:
+        if not fname.lower().endswith(LEGACY_JSON_EXT):
+            continue
+        if fname[:-len(LEGACY_JSON_EXT)].lower() in want:
+            path = os.path.join(folder, fname)
+            if os.path.isfile(path):
+                return path
+    return ""
+
+
+def _scan_legacy_json(folder: str) -> List[dict]:
+    """扫描目录里的旧版裸 JSON（视为只读兼容包，`legacy=True`）。"""
+    out: List[dict] = []
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    builtin = is_builtin_dir(folder)
+    for fname in names:
+        if not fname.lower().endswith(LEGACY_JSON_EXT):
+            continue
+        stem = fname[:-len(LEGACY_JSON_EXT)]
+        code = normalize_code(stem)
+        if not code:
+            continue
+        path = os.path.join(folder, fname)
+        if not os.path.isfile(path):
+            continue
+        name = LEGACY_DISPLAY_NAMES.get(code) or _legacy_json_name(path) or code
+        out.append({"code": code, "name": name, "builtin": builtin,
+                    "version": "", "path": path, "legacy": True})
+    return out
+
+
+def _legacy_json_name(path: str) -> str:
+    """旧 JSON 里的 ``language`` 字段（没有就很空）。"""
+    try:
+        with open(path, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+        value = data.get("language") if isinstance(data, dict) else None
+        return value.strip() if isinstance(value, str) else ""
+    except Exception:  # noqa: BLE001 - 坏文件当无名
+        return ""
 
 
 def find_pack_file(folder: str, code: str) -> str:
@@ -448,7 +528,15 @@ def _scan_dir(folder: str) -> List[dict]:
             "builtin": builtin,
             "version": version.strip() if isinstance(version, str) else "",
             "path": path,
+            "legacy": False,
         })
+    # 同一目录里 `.lag` 优先；剩下的 code 才用旧 JSON 兜底（只读兼容）
+    covered = {item["code"].lower() for item in out}
+    for item in _scan_legacy_json(folder):
+        if item["code"].lower() in covered:
+            continue
+        covered.add(item["code"].lower())
+        out.append(item)
     return out
 
 
@@ -480,6 +568,7 @@ def installed_pack_details() -> List[dict]:
             "builtin": True,
             "version": "",
             "path": find_pack_file(user_langs_dir(), BUILTIN_ZH_CN),
+            "legacy": False,
         })
     packs.sort(key=lambda item: (item["code"].lower() != BUILTIN_ZH_CN.lower(),
                                  item["code"].lower()))
@@ -519,7 +608,9 @@ def user_pack_path(code: str) -> str:
 
 
 def has_user_pack(code: str) -> bool:
-    return bool(find_pack_file(user_langs_dir(), code))
+    """用户目录里是否已有同 code 的包（``.lag`` 或旧版 ``.json``）。"""
+    folder = user_langs_dir()
+    return bool(find_pack_file(folder, code) or find_legacy_json(folder, code))
 
 
 def has_builtin_pack(code: str) -> bool:
@@ -569,20 +660,30 @@ def install_pack(src_path: str) -> Tuple[LangPackInfo, str]:
         except OSError:
             pass
         raise
+    # 旧版裸 JSON 与新 `.lag` 同 code 时清掉 JSON：规格 §2 第 4 条「只读兜底」，
+    # 留着会在卸载 `.lag` 后"复活"一份过期译法，比没有更糟。
+    stale_json = find_legacy_json(target_dir, info.code)
+    if stale_json:
+        try:
+            os.remove(stale_json)
+        except OSError:
+            pass
     return info, target
 
 
 def uninstall_pack(code: str) -> bool:
-    """删除用户目录下的语言包（内置包永不可删）。
+    """删除**用户目录**下的语言包（内置包永不可删）。
 
-    文件名大小写不敏感匹配（``EN-us.lag`` 也能被 ``en-US`` 卸载）。
+    优先删 ``.lag``；没有的话再删旧版裸 JSON（迁移期用户可能还留着
+    ``~/.lake_view/langs/zh_TW.json``）。文件名大小写不敏感。
 
     Returns:
         bool: 是否真的删除了文件（文件本来就不存在时返回 False）。
     """
     if not normalize_code(code):
         return False
-    target = find_pack_file(user_langs_dir(), code)
+    folder = user_langs_dir()
+    target = find_pack_file(folder, code) or find_legacy_json(folder, code)
     if not target:
         return False
     os.remove(target)

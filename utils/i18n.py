@@ -89,22 +89,25 @@ def _load_json_pack(code: str) -> Dict[str, str]:
     """兼容期兜底：读裸 ``langs/<code>.json``（无 manifest 的旧格式）。
 
     规格 §2 第 4 条：旧 JSON **只读兜底、不再提供导入**。坏文件一律返回
-    空表（不抛异常）。
+    空表（不抛异常）。旧文件用下划线命名（``zh_TW.json`` / ``en.json``），
+    这里按 :data:`_LEGACY_JSON_NAMES` 同时试几种写法。
     """
     import json as _json
     import os as _os
+    stems = [code] + list(_LEGACY_JSON_NAMES.get(code, ()))
     for folder in _lang_dirs():
-        path = _os.path.join(folder, "%s.json" % code)
-        try:
-            if not _os.path.isfile(path):
+        for stem in stems:
+            path = _os.path.join(folder, "%s.json" % stem)
+            try:
+                if not _os.path.isfile(path):
+                    continue
+                with open(path, "r", encoding="utf-8-sig") as fh:
+                    data = _json.load(fh)
+                table = data.get("table") if isinstance(data, dict) else None
+                if isinstance(table, dict) and table:
+                    return {str(k): str(v) for k, v in table.items()}
+            except Exception:  # noqa: BLE001 - 坏语言包跳过，继续找下一个目录
                 continue
-            with open(path, "r", encoding="utf-8-sig") as fh:
-                data = _json.load(fh)
-            table = data.get("table") if isinstance(data, dict) else None
-            if isinstance(table, dict) and table:
-                return {str(k): str(v) for k, v in table.items()}
-        except Exception:  # noqa: BLE001 - 坏语言包跳过，继续找下一个目录
-            continue
     return {}
 
 
@@ -176,17 +179,25 @@ def reload_tables() -> None:
 
 
 def set_language(code: str) -> None:
-    """设置当前语言（未安装的 code 一律回退简体中文）。"""
+    """设置当前语言（未安装的 code 一律回退简体中文）。
+
+    入参可写任意旧写法（``zh_CN`` / ``zh_TW`` / ``en``），先按 BCP-47 归一化
+    再匹配（规格 v2 §0）——这样旧配置文件里的值无需迁移。
+    """
     global _current
-    code = str(code or LANG_ZH_CN).strip()
-    if code == LANG_ZH_CN:
-        _current = code
+    try:
+        from utils.lang_pack import normalize_code
+        norm = normalize_code(code) or LANG_ZH_CN
+    except Exception:  # noqa: BLE001 - 极早期导入失败按原值处理
+        norm = str(code or LANG_ZH_CN).strip() or LANG_ZH_CN
+    if norm == LANG_ZH_CN:
+        _current = norm
         return
     try:
-        codes = set(installed_codes())
+        codes = {c.lower() for c in installed_codes()}
     except Exception:  # noqa: BLE001 - 扫描失败按历史静态表判定
-        codes = set(LANGUAGE_CODES)
-    _current = code if code in codes else LANG_ZH_CN
+        codes = {c.lower() for c in LANGUAGE_CODES}
+    _current = norm if norm.lower() in codes else LANG_ZH_CN
 
 
 def get_language() -> str:
@@ -212,7 +223,12 @@ def tr(text: str) -> str:
 
 def table_size(code: str) -> int:
     """某语言的词条数（供设置页显示「已翻译 N 条」，也便于自检）。"""
-    return len((_load_tables().get(code) or {}))
+    try:
+        from utils.lang_pack import normalize_code
+        norm = normalize_code(code) or str(code)
+    except Exception:  # noqa: BLE001
+        norm = str(code)
+    return len((_load_tables().get(norm) or {}))
 
 
 def coverage() -> Dict[str, int]:

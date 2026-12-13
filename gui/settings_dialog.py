@@ -83,6 +83,9 @@ try:
 except AttributeError:  # pragma: no cover - PyQt5 兜底
     _PAL_BASE = QPalette.Base
 
+#: 兜底界面语言（BCP-47 源语言；v2 §0 起不再用 zh_CN 下划线写法）
+_LANG_FALLBACK = "zh-CN"
+
 # ── Qt5 / Qt6 枚举差异（语言包表格用）──────────────────────────────
 try:  # Qt6
     _SEL_ROWS = QAbstractItemView.SelectionBehavior.SelectRows
@@ -166,6 +169,30 @@ class _UpdateCheckThread(QThread):
                 download_url = ""
             info = _Err()
         self.done.emit(info)
+
+
+class _LangPackJobThread(QThread):
+    """后台执行一次语言包网络操作（拉索引 / 下载包），结果经信号回主线程。
+
+    为什么必须走线程：两者都是网络请求，在主线程等待会让整个设置页卡死。
+    ``job`` 本身也只允许出错时抛异常，这里再兜一层转成 ``{"error": ...}``，
+    保证线程绝不会带着未捕获异常结束（那会让 QThread 直接崩进程）。
+    """
+
+    done = pyqtSignal(object)
+
+    def __init__(self, job, parent=None):
+        super().__init__(parent)
+        self._job = job
+
+    def run(self) -> None:  # noqa: D401 - 线程入口
+        try:
+            result = self._job()
+        except Exception as exc:  # noqa: BLE001 - 兜底，绝不崩线程
+            result = {"error": repr(exc)}
+        if not isinstance(result, dict):
+            result = {"result": result}
+        self.done.emit(result)
 
 
 class SettingsDialog(QDialog):
@@ -372,7 +399,7 @@ class SettingsDialog(QDialog):
             "color: #4a4a4f; font-weight: 600; padding: 2px 0 4px 0;")
         layout.addWidget(lang_title)
 
-        self._pending_language = str(self.config.get_ui_language() or "zh_CN")
+        self._pending_language = str(self.config.get_ui_language() or _LANG_FALLBACK)
         self._lang_rows: Dict[str, Dict[str, object]] = {}
         self._lang_filling = False
         self.lang_table = QTableWidget(0, 4, page)
@@ -438,7 +465,7 @@ class SettingsDialog(QDialog):
             from utils.i18n import installed_languages
             return installed_languages()
         except Exception:  # noqa: BLE001 - 扫描失败至少给内置简中
-            return [("zh_CN", "简体中文", True)]
+            return [(_LANG_FALLBACK, "简体中文", True)]
 
     def _refresh_language_packs(self, select_code: str = "") -> None:
         """重建语言包表格（内置包无「卸载」按钮，用户包可卸载）。
@@ -450,7 +477,7 @@ class SettingsDialog(QDialog):
         codes = [code for code, _n, _b in langs]
         target = select_code or self._pending_language
         if target not in codes:
-            target = "zh_CN" if "zh_CN" in codes else (codes[0] if codes else "")
+            target = _LANG_FALLBACK if _LANG_FALLBACK in codes else (codes[0] if codes else "")
 
         self._lang_filling = True
         try:
@@ -477,7 +504,7 @@ class SettingsDialog(QDialog):
                 self.lang_table.selectRow(row_to_select)
         finally:
             self._lang_filling = False
-        self._pending_language = target or "zh_CN"
+        self._pending_language = target or _LANG_FALLBACK
         self._update_current_language_label()
 
     def _make_lang_action_cell(self, code: str, name: str,
@@ -496,7 +523,7 @@ class SettingsDialog(QDialog):
 
     def _update_current_language_label(self) -> None:
         names = self._lang_names()
-        code = self._pending_language or "zh_CN"
+        code = self._pending_language or _LANG_FALLBACK
         self.current_lang_label.setText(
             "当前语言：%s" % names.get(code, code))
 
@@ -548,6 +575,11 @@ class SettingsDialog(QDialog):
 
     def _uninstall_language(self, code: str, name: str) -> None:
         """卸载用户语言包（内置包无此入口；卸载当前语言则回退简体中文）。"""
+        try:
+            from utils.lang_pack import normalize_code
+            code = normalize_code(code) or str(code)
+        except Exception:  # noqa: BLE001 - 归一化失败按原值继续
+            pass
         info = self._lang_rows.get(code) or {}
         if info.get("builtin"):
             return
@@ -576,11 +608,11 @@ class SettingsDialog(QDialog):
         if str(self.config.get_ui_language()) == code:
             # 当前语言被卸载：立即落盘回 zh_CN，避免下次启动查不到表
             try:
-                self.config.set_ui_language("zh_CN")
+                self.config.set_ui_language(_LANG_FALLBACK)
             except Exception as exc:  # noqa: BLE001
                 _log("回退界面语言失败: %r" % (exc,))
-            self._pending_language = "zh_CN"
-            self._refresh_language_packs(select_code="zh_CN")
+            self._pending_language = _LANG_FALLBACK
+            self._refresh_language_packs(select_code=_LANG_FALLBACK)
             QMessageBox.information(
                 self, "已切回简体中文",
                 "已卸载当前界面语言，程序已切回简体中文，请重启程序生效。")
@@ -1060,6 +1092,58 @@ class SettingsDialog(QDialog):
         c_layout.addWidget(upd_hint)
         container_layout.addWidget(title)
         container_layout.addWidget(group)
+
+        # ⑤ 语言包更新（规格 §11）：与程序差异更新是**两条独立链路**
+        title, group = self._make_section("语言包更新", container)
+        lang_layout = QVBoxLayout(group)
+        lang_layout.setContentsMargins(0, 0, 0, 0)
+        lang_layout.setSpacing(6)
+        lang_row = QHBoxLayout()
+        lang_row.setSpacing(6)
+        self.lang_update_btn = QPushButton("检查语言包更新", group)
+        self.lang_update_btn.clicked.connect(self._on_check_lang_update_clicked)
+        lang_row.addWidget(self.lang_update_btn)
+        lang_row.addStretch(1)
+        lang_layout.addLayout(lang_row)
+
+        self.lang_update_status = QLabel("尚未检查", group)
+        self.lang_update_status.setWordWrap(True)
+        self.lang_update_status.setStyleSheet(
+            "QLabel{color:#555555;font-size:12px;}")
+        lang_layout.addWidget(self.lang_update_status)
+
+        self.lang_update_table = QTableWidget(0, 4, group)
+        self.lang_update_table.setHorizontalHeaderLabels(
+            ["代码", "名称", "版本", "操作"])
+        self.lang_update_table.verticalHeader().setVisible(False)
+        self.lang_update_table.setSelectionMode(_SEL_SINGLE)
+        self.lang_update_table.setEditTriggers(_NO_EDIT)
+        self.lang_update_table.setShowGrid(False)
+        self.lang_update_table.setMinimumHeight(0)
+        self.lang_update_table.setMaximumHeight(110)
+        self.lang_update_table.setVisible(False)
+        _hdr = self.lang_update_table.horizontalHeader()
+        _hdr.setSectionResizeMode(0, _HV_CONTENTS)
+        _hdr.setSectionResizeMode(1, _HV_STRETCH)
+        _hdr.setSectionResizeMode(2, _HV_CONTENTS)
+        _hdr.setSectionResizeMode(3, _HV_CONTENTS)
+        lang_layout.addWidget(self.lang_update_table)
+        self._lang_updates: Dict[str, dict] = {}
+
+        two_channel_hint = QLabel(
+            "语言包有**两条**更新通道：<br>"
+            "① 程序差异更新（上一组）会顺带更新随包分发的语言包——"
+            "构建时 `langs/*.lag` 已纳入 install_manifest.json，"
+            "所以新版程序自然带上新译法；<br>"
+            "② 这里的是**独立通道**：语言包只有 KB 级，不必等程序版本就能"
+            "单独修译法。下载后会校验 sha256 与大小，再走同一个扩展包安装器"
+            "（同样要阅读并同意许可条款）。", group)
+        two_channel_hint.setWordWrap(True)
+        two_channel_hint.setTextFormat(Qt.TextFormat.RichText)
+        two_channel_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        lang_layout.addWidget(two_channel_hint)
+        container_layout.addWidget(title)
+        container_layout.addWidget(group)
         container_layout.addStretch(1)
 
         scroll.setWidget(container)
@@ -1096,8 +1180,127 @@ class SettingsDialog(QDialog):
         except Exception as exc:  # noqa: BLE001
             self.update_status_label.setText("检查结果解析失败：%r" % (exc,))
 
+    # ── 语言包更新（独立通道，规格 §11）────────────────────────
+
+    def _on_check_lang_update_clicked(self) -> None:
+        """后台拉 `langs/index.json` 并比对本地版本（绝不阻塞 UI）。"""
+        proxy = self.config.build_update_proxy_url()
+        self.lang_update_status.setText("正在检查语言包…")
+        self.lang_update_btn.setEnabled(False)
+
+        def job():
+            from utils import lang_pack, langpack_sync
+            index = langpack_sync.fetch_index(proxy=proxy)
+            updates = langpack_sync.check_updates(
+                index, lang_pack.installed_pack_details())
+            return {"index": index, "updates": updates,
+                    "error": "" if index else langpack_sync.last_error()}
+
+        self._lang_check_thread = _LangPackJobThread(job, self)
+        self._lang_check_thread.done.connect(self._on_lang_updates_checked)
+        self._lang_check_thread.start()
+
+    def _on_lang_updates_checked(self, result) -> None:
+        """检查结果回到主线程：更新状态行 + 填充可更新列表。"""
+        self.lang_update_btn.setEnabled(True)
+        error = str(result.get("error") or "")
+        updates = list(result.get("updates") or [])
+        installed_count = len(self._lang_list())
+        if error:
+            self.lang_update_status.setText("检查失败：%s" % error)
+            self.lang_update_table.setVisible(False)
+            return
+        self.lang_update_status.setText(
+            "已安装 %d 个语言包，可用更新 %d 个"
+            % (installed_count, len(updates)))
+        self._lang_updates = {}
+        for item in updates:
+            code = str(item.get("code") or "")
+            if code:
+                self._lang_updates[code.lower()] = item
+
+        self.lang_update_table.setRowCount(len(updates))
+        for row, item in enumerate(updates):
+            code = str(item.get("code") or "")
+            name = QTableWidgetItem(str(item.get("name") or code))
+            name.setData(_USER_ROLE, code)
+            code_item = QTableWidgetItem(code)
+            local = str(item.get("local_version") or "") or "0.0.0"
+            remote = str(item.get("remote_version") or "")
+            version_item = QTableWidgetItem("%s → %s" % (local, remote))
+            for it in (name, code_item, version_item):
+                it.setFlags(it.flags() & ~_READONLY_FLAG)
+            self.lang_update_table.setItem(row, 0, code_item)
+            self.lang_update_table.setItem(row, 1, name)
+            self.lang_update_table.setItem(row, 2, version_item)
+            btn = QPushButton("更新", self.lang_update_table)
+            if not item.get("compatible", True):
+                btn.setText("需要 %s" % (item.get("min_app") or "更新程序"))
+                btn.setEnabled(False)
+            else:
+                btn.clicked.connect(
+                    lambda *_a, c=code: self._on_update_lang_pack_clicked(c))
+            self.lang_update_table.setCellWidget(row, 3, btn)
+        self.lang_update_table.setVisible(bool(updates))
+
+    def _on_update_lang_pack_clicked(self, code: str) -> None:
+        """下载单个语言包（后台）→ 校验 sha256/size → 打开安装器。"""
+        entry = self._lang_updates.get(str(code).lower())
+        if not entry:
+            return
+        proxy = self.config.build_update_proxy_url()
+        self.lang_update_btn.setEnabled(False)
+        self.lang_update_status.setText(
+            "正在下载 %s…" % (entry.get("name") or code))
+        import tempfile
+        dest_dir = tempfile.mkdtemp(prefix="lakeview-langpack-")
+
+        def job():
+            from utils import langpack_sync
+            path = langpack_sync.download_pack(entry, dest_dir, proxy=proxy)
+            return {"path": path or "",
+                    "error": "" if path else langpack_sync.last_error()}
+
+        self._lang_download_thread = _LangPackJobThread(job, self)
+        self._lang_download_thread.done.connect(
+            lambda result, c=code: self._on_lang_pack_downloaded(c, result))
+        self._lang_download_thread.start()
+
+    def _on_lang_pack_downloaded(self, code: str, result) -> None:
+        """下载完成后走**同一个**扩展包安装器（EULA 与确认流程不绕过）。"""
+        self.lang_update_btn.setEnabled(True)
+        path = str(result.get("path") or "")
+        if not path:
+            self.lang_update_status.setText(
+                "下载失败：%s" % (result.get("error") or "未知原因"))
+            return
+        self.lang_update_status.setText("下载完成，请阅读许可条款后安装。")
+        try:
+            from gui.lang_pack_install import LangPackInstallerDialog
+        except Exception as exc:  # noqa: BLE001
+            self.lang_update_status.setText("安装器不可用：%r" % (exc,))
+            return
+        dialog = LangPackInstallerDialog(self, path)
+        try:
+            dialog.exec()
+        except Exception as exc:  # noqa: BLE001
+            self.lang_update_status.setText("打开安装器失败：%r" % (exc,))
+            return
+        info = getattr(dialog, "_info", None)
+        if info is not None and dialog.result() == _DLG_ACCEPTED:
+            try:
+                from utils.i18n import reload_tables
+                reload_tables()
+            except Exception:  # noqa: BLE001
+                pass
+            self._refresh_language_packs(select_code=info.code)
+            self.lang_update_status.setText(
+                "已安装 %s（切换语言请在「通用」页选择，重启后生效）"
+                % info.name)
+        else:
+            self.lang_update_status.setText("已取消安装（未写入任何文件）")
+
     def _apply_update_settings(self) -> None:
-        """把更新页的通道 / 代理 / 认证写入配置。"""
         try:
             self.config.set_update_channel(
                 self.update_channel_combo.currentData() or "release")
@@ -1221,7 +1424,7 @@ class SettingsDialog(QDialog):
         # 界面语言（重启生效）：取语言包列表里选中的那一行
         try:
             code = (getattr(self, "_pending_language", "")
-                    or self.config.get_ui_language() or "zh_CN")
+                    or self.config.get_ui_language() or _LANG_FALLBACK)
             self.config.set_ui_language(str(code))
         except Exception as exc:  # noqa: BLE001 - 写盘失败只记录
             _log("保存界面语言失败: %r" % (exc,))

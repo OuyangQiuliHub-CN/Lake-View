@@ -1,7 +1,7 @@
 ﻿; Lake View 安装程序
 ; 版本: 1.5.0
 #define MyAppName "Lake View"
-#define MyAppVersion "1.8.1"
+#define MyAppVersion "1.8.2"
 #define MyAppMajorCode "26H7"
 #define MyAppBuild "20261212"
 ; 单安装包：仅安装 M 版（正式版，Win11 25H2+）。C 版（Win7 兼容版）已于 2026-10-31 停止支持与更新，不再打包分发。

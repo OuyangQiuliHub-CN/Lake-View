@@ -5,6 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.2] - 2026-12-13
+
+### 新增
+
+- **`.lag` 语言包扩展系统**：ZIP 容器（`manifest.json` + `lang.json` + `EULA.txt`）
+  - 设置 → 通用 →「语言包」列表：导入 / 卸载；内置简体中文不可卸载（至少保留一个）
+  - **`.lag` 文件关联**：双击 → 弹出「Lake View 扩展包安装器」（EULA 全文 + 同意勾选）
+  - 已运行程序时双击 `.lag` 走单实例转发，同样弹安装器
+- **安装后现代 Windows 通知（Toast）**：用**新装语言包自己的语言**询问是否立即切换，
+  「应用 / 稍后」两个按钮 + 提醒图标；点「应用」弹确认框，可直接重启生效
+- **语言包独立更新通道**：拉 `langs/index.json` → 比对本地版本 → 下载校验 sha256/size
+  → 走同一套安装器（不绕过 EULA）；与程序差异更新是两条独立链路
+- **语言代码改 BCP-47**：`zh-CN` / `zh-TW` / `en-US` / `en-GB`（美式与英式分开），
+  旧 `zh_CN` / `en` 自动归一化；文件名大小写不敏感
+
+### 变更
+
+- 版本号 **1.8.2**
+- `install_manifest.json` 纳入 `langs/*.lag`：程序差异更新会像普通文件一样比对，
+  只下载变化了的语言包
+
+### 修复
+
+- 安装器快捷方式缺 `AppUserModelID` —— Toast 会**静默丢弃**（`show()` 成功但不显示）
+- 英文语言文件曾指向不存在的 `English.isl`
+
 ## [1.8.1] - 2026-12-13
 
 ### 变更
