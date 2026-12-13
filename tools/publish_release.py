@@ -128,16 +128,9 @@ def main() -> int:
     man = os.path.join(ROOT, "setup", "release", "manifest.json")
     if os.path.isfile(man):
         assets.append(man)
-    # 语言包也挂为 Release 附件：仓库 langs/*.lag 已可供 raw 在线获取，
-    # 这里再挂一份，用户不装程序也能直接下载单个语言包。
-    lang_dir = os.path.join(ROOT, "langs")
-    if os.path.isdir(lang_dir):
-        for name in sorted(os.listdir(lang_dir)):
-            if name.endswith(".lag"):
-                assets.append(os.path.join(lang_dir, name))
-        idx = os.path.join(lang_dir, "index.json")
-        if os.path.isfile(idx):
-            assets.append(idx)
+    # ⚠️ **不把语言包挂到主仓库 Release**（用户 2026-12-13 明确要求）：
+    #    语言包的发布与分发全部在独立仓库 Lake-View-LangPacks，
+    #    主程序只在安装包里带一份（离线可用）。
 
     for path in assets:
         name = os.path.basename(path)
