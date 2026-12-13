@@ -10,13 +10,13 @@
 
 ## 产物
 
-    build_trash/langpack/zh_CN.lag   内置（builtin: true，table 为空 = 源语言）
+    build_trash/langpack/zh-CN.lag   内置（builtin: true，table 为空 = 源语言）
     build_trash/langpack/zh_TW.lag
     build_trash/langpack/en.lag
 
 然后由 `build.py` 复制到：
     dist/view-M/langs/              用户可再分发
-    dist/view-M/_internal/langs/    内置 zh_CN.lag（不可卸载）
+    dist/view-M/_internal/langs/    内置 zh-CN.lag（不可卸载）
 
 ## 铁律
 
@@ -221,7 +221,7 @@ def main() -> int:
         if os.path.isfile(zh):
             with open(zh, "rb") as src:
                 data = src.read()
-            with open(os.path.join(builtin_dir, "zh_CN.lag"), "wb") as dst:
+            with open(os.path.join(builtin_dir, "zh-CN.lag"), "wb") as dst:
                 dst.write(data)
         print("  已分发到 dist/view-M/langs/ 与 _internal/langs/")
     else:
