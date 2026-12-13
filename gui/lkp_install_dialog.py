@@ -133,6 +133,20 @@ class LkpInstallerDialog(QDialog):
         self.title_label.setTextFormat(_RICH_TEXT)
         root.addWidget(self.title_label)
 
+        # 文件名**原样**显示（KB2612135.lkp / 27H1.lkp 两种命名都能认出来）
+        self.file_label = QLabel(self)
+        self.file_label.setWordWrap(True)
+        self.file_label.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
+        try:
+            self.file_label.setTextInteractionFlags(
+                Qt.TextInteractionFlag.TextSelectableByMouse)
+        except AttributeError:  # pragma: no cover - PyQt5 兜底
+            try:
+                self.file_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            except Exception:  # noqa: BLE001
+                pass
+        root.addWidget(self.file_label)
+
         self.meta_label = QLabel(self)
         self.meta_label.setWordWrap(True)
         self.meta_label.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
@@ -216,6 +230,8 @@ class LkpInstallerDialog(QDialog):
             "即将安装：<b>Lake View %s</b>"
             % html.escape(info.display_version()))
         self.meta_label.setText(html.escape(lkp_package.describe(info)))
+        self.file_label.setText("文件：%s" % html.escape(
+            os.path.basename(str(info.path or "")) or "（未知）"))
         notes = str(info.notes or "").strip()
         self.notes_view.setPlainText(notes or NOTES_PLACEHOLDER)
         self.eula_view.setPlainText((info.eula or "").strip() or EULA_PLACEHOLDER)
@@ -225,6 +241,8 @@ class LkpInstallerDialog(QDialog):
     def _show_error(self, reason: str) -> None:
         self._error = reason
         self.title_label.setText(BAD_PACKAGE_TITLE)
+        self.file_label.setText("文件：%s" % html.escape(
+            os.path.basename(str(self._path or "")) or "（未提供路径）"))
         self.meta_label.setText(reason)
         self.notes_view.setPlainText("")
         self.eula_view.setPlainText("")
@@ -237,6 +255,8 @@ class LkpInstallerDialog(QDialog):
         """同版本或更低版本：明确说「无需更新」，不留任何可操作入口。"""
         self._error = reason
         self.title_label.setText(NO_UPDATE_TITLE)
+        self.file_label.setText("文件：%s" % html.escape(
+            os.path.basename(str(self._path or "")) or "（未提供路径）"))
         self.meta_label.setText(reason + "\n当前已是最新版本，未写入任何文件。")
         self.notes_view.setPlainText("")
         self.eula_view.setPlainText("")

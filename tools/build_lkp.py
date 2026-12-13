@@ -242,11 +242,26 @@ def _write_index(target: str, version: str, build_code: str, update_type: str) -
         for chunk in iter(lambda: fh.read(1024 * 1024), b""):
             digest.update(chunk)
 
+    # 灰度：LAKEVIEW_ROLLOUT=1..100（缺省 100=全量）。客户端按稳定哈希判定可见性。
+    try:
+        _rollout = int(os.environ.get("LAKEVIEW_ROLLOUT", "100"))
+    except ValueError:
+        _rollout = 100
+    _rollout = max(1, min(100, _rollout))
+    try:
+        from utils.update_level import level_for as _lf, normalize_level as _nl
+        _level = _nl(os.environ.get("LAKEVIEW_UPDATE_LEVEL", "")) \
+                 or _lf(update_type, os.environ.get("LAKEVIEW_UPDATE_CHANNEL", "release"))
+    except Exception:  # noqa: BLE001
+        _level = "optional"
+
     entry = {
         "file": os.path.basename(target),
         "version": version,
         "build": build_code,
         "type": update_type,
+        "level": _level,
+        "rollout": str(_rollout),
         "released": _dt.datetime.now().astimezone().isoformat(timespec="seconds"),
         "sha256": digest.hexdigest(),
         "size": str(os.path.getsize(target)),
