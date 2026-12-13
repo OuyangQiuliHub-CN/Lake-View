@@ -185,19 +185,10 @@ def main() -> int:
     exe = [os.path.join(ROOT, "setup", "release", f)
            for f in os.listdir(os.path.join(ROOT, "setup", "release"))
            if f.lower().endswith(".exe")]
-    if annual:
-        # 年度更新：提供 exe（替换上一版安装包）
-        assets.extend(exe)
-    else:
-        # 常规更新：**不上传 exe**，「仅提供安装包」= 只发 .lkp
-        print("  常规更新：不提供 exe，仅发布 .lkp")
-        for path in exe:
-            name = _norm_asset(os.path.basename(path))
-            if name in existing:
-                st_del, _ = api(op, token, "DELETE",
-                                "%s/releases/assets/%d" % (base, existing[name]))
-                print("  已移除旧 exe 资产 %s (HTTP %s)"
-                      % (os.path.basename(path), st_del))
+    # 主仓库**每次都带 exe 全量安装包**（用户 2026-12-13 最终定案）：
+    #   新用户 → 装 exe；已装用户 → 走 .lkp 增量（同时在主仓库 Release 提供，
+    #   因为独立补丁仓库是私有的，客户端只能从公开 Release 取）。
+    assets.extend(exe)
     man = os.path.join(ROOT, "setup", "release", "manifest.json")
     if os.path.isfile(man):
         assets.append(man)

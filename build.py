@@ -699,6 +699,36 @@ def copy_changelog_to_dist(tag="M"):
         return 1
 
 
+def save_baseline_manifest(tag="M") -> int:
+    """把本次构建的清单留存为**下次出包**的基线。
+
+    为什么必须做：PyInstaller 每次重建都让所有文件字节不同，`.lkp` 的差异
+    若以「上一次发布」为基线会退化成全量。留存的是**当前 dist 的 sha 清单**
+    （`patches/baseline/<版本>.json`），下次构建与它比对，只要文件真没变就能
+    跳过 —— 这样才能让 `.lkp` 真正变小。
+    """
+    import json as _json
+    manifest = os.path.join(flavor_dist_dir(tag), "install_manifest.json")
+    if not os.path.isfile(manifest):
+        log("警告：找不到 install_manifest.json，跳过基线留存")
+        return 1
+    try:
+        from utils.version import VERSION as _V
+        with io.open(manifest, encoding="utf-8") as fh:
+            data = _json.load(fh)
+        os.makedirs(os.path.join(ROOT, "patches", "baseline"), exist_ok=True)
+        target = os.path.join(ROOT, "patches", "baseline", "%s.json" % _V)
+        payload = {"version": _V,
+                   "files": (data.get("files") or {})}
+        with io.open(target, "w", encoding="utf-8") as fh:
+            fh.write(_json.dumps(payload, ensure_ascii=False, indent=1, sort_keys=True))
+        log("基线已留存: patches/baseline/%s.json" % _V)
+        return 0
+    except Exception as exc:  # noqa: BLE001
+        log("警告：留存基线失败 %r" % (exc,))
+        return 1
+
+
 def build_lkp_package() -> int:
     """生成 `.lkp` 独立更新包（在安装包生成之后调用）。
 
@@ -915,8 +945,10 @@ def main():
     if not args.tag and not args.no_installer:
         sub = "test" if args.channel == "test" else "release"
         log(f"安装包:   setup/{sub}/")
-        # `.lkp` 独立更新包（载荷 = 最终安装内容，故在 ISCC 之后）
+        # `.lkp` 独立更新包（差异基于 patches/baseline/*.json）
         build_lkp_package()
+        # 出包后把本次清单留作下次的基线（顺序必须在 build_lkp 之后）
+        save_baseline_manifest(tag)
 
 
 if __name__ == "__main__":
