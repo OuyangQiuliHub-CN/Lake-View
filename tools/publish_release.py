@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""创建 GitHub Release 并上传安装包与清单（一次性脚本）。
+
+凭据来源：Git Credential Manager（``git credential fill``）——本机 push 已成功，
+说明 token 已由 GCM 托管，这里只借用、**绝不打印或落盘**。
+
+行为：
+  1. 取 token（GIT_TERMINAL_PROMPT=0，避免弹窗卡住）；
+  2. 建/复用 tag 为 v1.7.0 的 Release（已存在则复用，不重复创建）；
+  3. 上传 ``setup/release/*.exe`` 与 ``setup/release/manifest.json``
+     （已存在同名资产则跳过）；
+  4. 输出 Release 页面 URL。
+
+只读网络 + 上传，不修改本地文件。
+"""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ROOT = r"D:\Project\Lake View"
+OWNER, REPO = "OuyangQiuliHub-CN", "Lake-View"
+TAG = "v1.7.0"
+TITLE = "Lake View 1.7.0 — 首个正式发布版"
+# 代理从环境变量读，**绝不硬编码**：本机代理是手机热点网关地址
+# （手机热点网关之类），写进公开仓库等于泄露个人内网信息。
+# 用法：LAKEVIEW_PUBLISH_PROXY=http://127.0.0.1:7890 python tools/publish_release.py
+PROXY = os.environ.get("LAKEVIEW_PUBLISH_PROXY", "")
+
+
+def get_token() -> str:
+    """从 Git Credential Manager 取出 github.com 的 token。"""
+    env = dict(os.environ)
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.pop("HTTPS_PROXY", None)
+    env.pop("https_proxy", None)
+    inp = "protocol=https\nhost=github.com\n\n"
+    out = subprocess.run(
+        ["git", "credential", "fill"], input=inp, capture_output=True,
+        text=True, timeout=30, env=env, cwd=ROOT)
+    if out.returncode != 0:
+        raise SystemExit("取凭据失败（GCM 未保存 github token）：%s" % out.stderr[:200])
+    for line in out.stdout.splitlines():
+        if line.startswith("password="):
+            return line[len("password="):].strip()
+    raise SystemExit("凭据里没有 password 字段")
+
+
+def opener_for(proxy: str):
+    handlers = []
+    if proxy:
+        handlers.append(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    return urllib.request.build_opener(*handlers)
+
+
+def api(opener, token: str, method: str, url: str, body=None, ctype="application/json"):
+    data = None
+    if body is not None:
+        data = body if isinstance(body, bytes) else json.dumps(body).encode()
+    req = urllib.request.Request(url, data=data, method=method)
+    req.add_header("Authorization", "Bearer " + token)
+    req.add_header("Accept", "application/vnd.github+json")
+    req.add_header("User-Agent", "LakeView-Release-Publisher")
+    if data is not None:
+        req.add_header("Content-Type", ctype)
+    try:
+        with opener.open(req, timeout=120) as resp:
+            raw = resp.read()
+            return resp.status, (json.loads(raw) if raw[:1] in (b"{", b"[") else raw)
+    except urllib.error.HTTPError as exc:
+        detail = exc.read()[:400].decode("utf-8", "replace")
+        return exc.code, detail
+
+
+def release_body() -> str:
+    from pathlib import Path
+    changelog = Path(ROOT) / "CHANGELOG.md"
+    text = changelog.read_text(encoding="utf-8") if changelog.is_file() else ""
+    # 取 1.7.0 段落（到下一个 ## [ 之前）
+    start = text.find("## [1.7.0]")
+    if start < 0:
+        return "Lake View 首个正式发布版。"
+    end = text.find("\n## [", start + 5)
+    return text[start:end if end > 0 else None].strip()
+
+
+def main() -> int:
+    token = get_token()
+    op = opener_for(PROXY)
+    base = "https://api.github.com/repos/%s/%s" % (OWNER, REPO)
+
+    status, info = api(op, token, "GET", base + "/releases/tags/" + TAG)
+    if status == 200 and isinstance(info, dict):
+        rel = info
+        print("复用已存在的 Release:", rel["html_url"])
+    else:
+        status, rel = api(op, token, "POST", base + "/releases", {
+            "tag_name": TAG, "name": TITLE, "body": release_body(),
+            "draft": False, "prerelease": False,
+        })
+        if status not in (200, 201):
+            print("创建 Release 失败 HTTP %s: %s" % (status, rel))
+            return 1
+        print("✓ Release 已创建:", rel["html_url"])
+
+    rel_id = rel["id"]
+    existing = {a["name"] for a in (rel.get("assets") or [])}
+
+    assets = []
+    exe = [os.path.join(ROOT, "setup", "release", f)
+           for f in os.listdir(os.path.join(ROOT, "setup", "release"))
+           if f.lower().endswith(".exe")]
+    assets.extend(exe)
+    man = os.path.join(ROOT, "setup", "release", "manifest.json")
+    if os.path.isfile(man):
+        assets.append(man)
+
+    for path in assets:
+        name = os.path.basename(path)
+        if name in existing:
+            print("跳过（已存在）:", name)
+            continue
+        size_mb = os.path.getsize(path) / 1048576.0
+        print("上传 %s（%.1f MB）…" % (name, size_mb))
+        with open(path, "rb") as fh:
+            payload = fh.read()
+        url = ("https://uploads.github.com/repos/%s/%s/releases/%d/assets?name=%s"
+               % (OWNER, REPO, rel_id, urllib.parse.quote(name)))
+        status, res = api(op, token, "POST", url, payload,
+                          ctype="application/octet-stream")
+        if status in (200, 201):
+            print("  ✓ 已上传:", res.get("browser_download_url"))
+        else:
+            print("  ✗ 失败 HTTP %s: %s" % (status, res))
+    print("\nRelease 页面:", rel["html_url"])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
