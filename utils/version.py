@@ -4,7 +4,7 @@
 import os
 
 MAJOR_VERSION = "26H7"
-VERSION = "1.8.3"
+VERSION = "1.8.1"
 
 
 def _frozen_build():

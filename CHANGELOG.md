@@ -5,47 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.8.3] - 2026-12-13
-
-### 变更
-
-- **语言包独立为仓库** [`Lake-View-LangPacks`](https://github.com/OuyangQiuliHub-CN/Lake-View-LangPacks)：
-  改译法、加语言只动那个仓库，不必重新发布 166 MB 主程序
-  - 主程序「设置 → 更新 → 检查语言包更新」改读该仓库的 `index.json`
-  - 主仓库 `langs/*.lag` 保留为 **1.8.2 兼容快照**（那版在线获取读的是主仓库，移掉会让老用户 404）
-- 版本号 **1.8.3**
-
-## [1.8.2] - 2026-12-13
+## [1.8.1] - 2026-12-13
 
 ### 新增
 
-- **`.lag` 语言包扩展系统**：ZIP 容器（`manifest.json` + `lang.json` + `EULA.txt`）
-  - 设置 → 通用 →「语言包」列表：导入 / 卸载；内置简体中文不可卸载（至少保留一个）
-  - **`.lag` 文件关联**：双击 → 弹出「Lake View 扩展包安装器」（EULA 全文 + 同意勾选）
-  - 已运行程序时双击 `.lag` 走单实例转发，同样弹安装器
-- **安装后现代 Windows 通知（Toast）**：用**新装语言包自己的语言**询问是否立即切换，
-  「应用 / 稍后」两个按钮 + 提醒图标；点「应用」弹确认框，可直接重启生效
-- **语言包独立更新通道**：拉 `langs/index.json` → 比对本地版本 → 下载校验 sha256/size
-  → 走同一套安装器（不绕过 EULA）；与程序差异更新是两条独立链路
+- **`.lag` 语言包扩展系统**（ZIP：`manifest.json` + `lang.json` + `EULA.txt`）
+  - 设置 → 通用 → 语言包：**导入 / 卸载**；内置简体中文不可卸载（保证至少保留一个）
+  - **`.lag` 文件关联**：双击弹「Lake View 扩展包安装器」（EULA 全文 + 同意勾选，未勾选不能安装）
+  - 程序已运行时双击 `.lag` 走单实例转发，同样弹安装器，不会静默退出
+  - 校验 7 条（格式 / 版本 / BCP-47 代码 / 词条非空 / 单条长度 / 词条数 / 体积），安装时重新校验、原子写入
+- **安装后现代 Windows 通知（Toast）**：用**新装语言包自己的语言**询问是否立即切换
+  「应用 / 稍后」两个按钮 + 提醒图标；点「应用」写配置并可直接重启生效
+- **语言包独立仓库** [`Lake-View-LangPacks`](https://github.com/OuyangQiuliHub-CN/Lake-View-LangPacks)：
+  改译法、加语言只动那个仓库，不必重发 166 MB 主程序
+  - 设置 → 更新 →「检查语言包更新」拉索引 → 比对版本 → 下载校验 sha256/size → 走同一安装器
+  - 与程序差异更新是两条独立链路（`install_manifest.json` 含 `.lag`，程序更新只下变化的那几个）
 - **语言代码改 BCP-47**：`zh-CN` / `zh-TW` / `en-US` / `en-GB`（美式与英式分开），
   旧 `zh_CN` / `en` 自动归一化；文件名大小写不敏感
 
 ### 变更
 
-- 版本号 **1.8.2**
-- `install_manifest.json` 纳入 `langs/*.lag`：程序差异更新会像普通文件一样比对，
-  只下载变化了的语言包
-
-### 修复
-
-- 安装器快捷方式缺 `AppUserModelID` —— Toast 会**静默丢弃**（`show()` 成功但不显示）
-- 英文语言文件曾指向不存在的 `English.isl`
-
-## [1.8.1] - 2026-12-13
-
-### 变更
-
-- **语言包改为外置 JSON**（`langs/en.json`、`langs/zh_TW.json`），随安装包分发
+- **语言包外置为 `.lag` 格式**，随安装包分发，也可从独立仓库在线获取
   - 查找顺序：`~/.lake_view/langs` → 安装目录 `_internal/langs` → 源码 `langs/`
   - 用户可直接编辑 JSON 改译法，无需重新打包；坏文件自动跳过、退回内置表
 - **英文全量覆盖**：213 条（AST 精确提取的 178 条用户可见文本已 100% 有译文）
