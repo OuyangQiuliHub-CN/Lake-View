@@ -620,7 +620,10 @@ def fetch_index_packages(*, opener: Any = None, index_url: str = "") -> Tuple[Li
         response = net.open(request, timeout=30.0)
         raw = response.read(INDEX_MAX_BYTES + 1)
     except Exception as exc:  # noqa: BLE001 - 网络错误只返回原因
-        return [], "读取补丁索引失败：%r" % (exc,)
+        # ⚠️ 不能 %r：URLError 的 repr 会把嵌套元组与 WinSock 错误号原样吐给
+        # 用户（2026-12-14 截图：URLError(ConnectionResetError(10054, ...))）。
+        from utils.net_errors import describe_net_error
+        return [], "读取补丁索引失败：%s" % describe_net_error(exc)
     finally:
         try:
             if response is not None:

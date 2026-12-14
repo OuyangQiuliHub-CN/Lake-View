@@ -138,7 +138,10 @@ def _read_url(url: str, proxy: str = "", opener=None,
             return None
         return bytes(data)
     except Exception as exc:  # noqa: BLE001 - 网络错误只记录，不抛
-        _fail("网络请求失败：%r" % (exc,))
+        # %r 会带出嵌套元组（URLError(ConnectionResetError(10054, ...))），
+        # 用户看不懂；统一走 net_errors 的人话翻译。
+        from utils.net_errors import describe_net_error
+        _fail("网络请求失败：%s" % describe_net_error(exc))
         return None
 
 
@@ -159,7 +162,7 @@ def fetch_index(proxy: str = "", opener=None) -> List[dict]:
     try:
         payload = json.loads(bytes(data).decode("utf-8-sig"))
     except Exception as exc:  # noqa: BLE001 - BOM / 非法 JSON
-        _fail("索引不是合法 JSON：%r" % (exc,))
+        _fail("索引格式无法解析（不是合法 JSON）")
         return []
     packs = payload.get("packs") if isinstance(payload, dict) else payload
     if not isinstance(packs, list):

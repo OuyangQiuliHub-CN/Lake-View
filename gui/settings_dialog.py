@@ -1360,6 +1360,12 @@ class SettingsDialog(QDialog):
         #: 用户拒绝过 EULA 的版本（列表状态显示「用户拒绝」）
         self._refused_versions: set = set()
 
+        # 批量操作区（按钮行 + 说明）**整体显隐**：没有任何可安装项时必须收起来，
+        # 否则检查失败/已是最新时页面下方仍挂着一排空按钮（2026-12-14 截图）。
+        self.update_actions = QWidget(group)
+        actions_layout = QVBoxLayout(self.update_actions)
+        actions_layout.setContentsMargins(0, 0, 0, 0)
+        actions_layout.setSpacing(6)
         btn_row = QHBoxLayout()
         btn_row.setSpacing(6)
         self.install_selected_btn = QPushButton("安装选中", group)
@@ -1374,7 +1380,7 @@ class SettingsDialog(QDialog):
         self.clear_all_btn.clicked.connect(lambda: self._set_all_checked(False))
         btn_row.addWidget(self.clear_all_btn)
         btn_row.addStretch(1)
-        c_layout.addLayout(btn_row)
+        actions_layout.addLayout(btn_row)
 
         upd_hint = QLabel(
             "重要更新默认勾选，可选与测试更新需自行勾选。"
@@ -1383,7 +1389,9 @@ class SettingsDialog(QDialog):
             group)
         upd_hint.setWordWrap(True)
         upd_hint.setStyleSheet("QLabel{color:#666666;font-size:12px;}")
-        c_layout.addWidget(upd_hint)
+        actions_layout.addWidget(upd_hint)
+        self.update_actions.setVisible(False)
+        c_layout.addWidget(self.update_actions)
         container_layout.addWidget(title)
         container_layout.addWidget(group)
 
@@ -1476,6 +1484,9 @@ class SettingsDialog(QDialog):
             self._avail_packages = []
             self.update_table.setRowCount(0)
             self.update_table.setVisible(False)
+            # 批量操作区一并收起（没有列表时它没有意义）
+            if hasattr(self, "update_actions"):
+                self.update_actions.setVisible(False)
             self._update_install_button_state()
             return
         packages = list(payload.get("packages") or [])
@@ -1595,6 +1606,8 @@ class SettingsDialog(QDialog):
                 lambda *_a, r=row: self._on_install_row_clicked(r))
             self.update_table.setCellWidget(row, 6, btn)
         self.update_table.setVisible(bool(visible_count))
+        if hasattr(self, "update_actions"):
+            self.update_actions.setVisible(bool(visible_count))
         self._refresh_update_statuses()
 
     def _refresh_update_statuses(self) -> None:
