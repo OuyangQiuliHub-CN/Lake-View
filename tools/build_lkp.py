@@ -98,26 +98,60 @@ def _md5_of(path: str) -> str:
     return digest.hexdigest()
 
 
-def _load_baseline() -> tuple:
-    """取基线清单：目录里版本号最大的那份，返回 ``(version, {path: sha256})``。"""
+def _vkey(text: str) -> tuple:
+    return tuple(int(p) for p in str(text or "").replace("-", ".").split(".") if p.isdigit())
+
+
+def _load_baseline(current_version: str = "") -> tuple:
+    """取**低于当前版本的最低**那份基线，返回 ``(version, {path: sha256})``。
+
+    ## 为什么不是「版本号最高」
+
+    2026-12-14 用户指出「补丁包不能比完整包还大」。实测根因就在这里：
+    原来取**最高**基线（当时是已废弃的 1.8.3），于是当前 1.8.2 的 2946 个
+    文件被全部判为"变化"→ `.lkp` 244 MB，比完整安装包 166 MB 还大。
+
+    正确语义是：补丁要服务**已装的老用户**，所以基线取**最老的那个已发布
+    版本**（`v < current` 中最低者）。这样 1.8.2 的包天然包含 1.8.1 及更早
+    的全部变更（用户要求的「累积」），而后发布的新版本不会污染比对。
+
+    实测 1.8.1 → 1.8.2 真实差异只有 4 个文件 / 6.7 MB：Qt 的 DLL、QML、
+    图标等 2941 个文件字节完全相同（PyInstaller 构建在这条链上是可复现的）。
+    """
     if not os.path.isdir(BASELINE_DIR):
         return "", {}
     names = [n[:-5] for n in os.listdir(BASELINE_DIR) if n.lower().endswith(".json")]
     if not names:
         return "", {}
-    names.sort(key=lambda v: [int(p) for p in v.replace("-", ".").split(".") if p.isdigit()])
-    best = names[-1]
+    names = [n for n in names if _vkey(n) and (not current_version or _vkey(n) < _vkey(current_version))]
+    if not names:
+        return "", {}
+    names.sort(key=_vkey)
+    best = names[0]
     try:
         with io.open(os.path.join(BASELINE_DIR, best + ".json"), encoding="utf-8") as fh:
             data = json.load(fh)
     except Exception:  # noqa: BLE001
         return "", {}
     files = data.get("files") or {}
+
+    def _sha_of(value) -> str:
+        """取出纯 sha256。
+
+        ⚠️ 必须兼容 ``{path: {"sha256":…, "size":…}}``（历史基线就是这个格式）。
+        之前直接 ``str(v).lower()`` 会把整个 dict 字符串化，
+        与 ``_sha256_of()`` 返回的纯 hex **永不相等** → 2946 个文件全判为
+        "变化" → `.lkp` 244 MB 反而大于完整包（2026-12-14 实测定位）。
+        """
+        if isinstance(value, dict):
+            return str(value.get("sha256") or "").strip().lower()
+        return str(value or "").strip().lower()
+
     if isinstance(files, list):
-        table = {str(it.get("path")): str(it.get("sha256", "")).lower()
+        table = {str(it.get("path")): _sha_of(it)
                  for it in files if it.get("path")}
     else:
-        table = {str(k): str(v).lower() for k, v in files.items()}
+        table = {str(k): _sha_of(v) for k, v in files.items()}
     return best, table
 
 
@@ -152,7 +186,7 @@ def main() -> int:
         print("错误：dist/view-M 不存在，先构建")
         return 1
 
-    baseline_version, baseline = _load_baseline()
+    baseline_version, baseline = _load_baseline(version)
     changed, removed, hashes = [], [], {}
     for rel, full in _collect():
         digest = _sha256_of(full)
@@ -228,7 +262,27 @@ def main() -> int:
             with open(full, "rb") as fh:
                 _put("payload/" + rel, fh.read())
 
-    size_mb = os.path.getsize(tmp) / 1048576.0
+    size_bytes = os.path.getsize(tmp)
+    size_mb = size_bytes / 1048576.0
+
+    # 硬闸门：补丁包**必须显著小于**完整安装包，否则"独立更新"没有意义。
+    # 2026-12-14 用户明确要求；基线选错时就表现为 `.lkp` 244 MB > exe 166 MB。
+    exe_size = 0
+    try:
+        for name in os.listdir(OUT_DIR):
+            if name.lower().endswith(".exe"):
+                exe_size = max(exe_size, os.path.getsize(os.path.join(OUT_DIR, name)))
+    except Exception:  # noqa: BLE001
+        exe_size = 0
+    if exe_size and size_bytes >= exe_size * 0.95:
+        os.remove(tmp)
+        print("  ✗ 补丁包 %.1f MB 不显著小于完整包 %.1f MB，已放弃生成"
+              % (size_mb, exe_size / 1048576.0))
+        print("    原因通常是基线选择错误或差异退化（%d 个文件被判为变化）"
+              % len(changed))
+        print("    已装用户请改用完整安装包升级")
+        return 2
+
     os.replace(tmp, target)
     try:
         import shutil
